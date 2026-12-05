@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from contextlib import contextmanager
@@ -122,6 +123,68 @@ def container_root(cwd: Path) -> Path | None:
     if common_path.name == ".bare":
         return common_path.parent
     return None
+
+
+def _abs_git_path(out: str, cwd: Path) -> Path:
+    """Absolute, resolved form of a path git printed relative to `cwd`."""
+    p = Path(out)
+    if not p.is_absolute():
+        p = Path(cwd) / p
+    return p.resolve()
+
+
+def main_worktree(start: Path) -> Path | None:
+    """Return the main checkout's root when `start` is inside a LINKED worktree
+    of an in-place (non-container) repo; otherwise None.
+
+    A linked worktree (`git worktree add`, e.g. Claude Code's EnterWorktree)
+    has its own `--git-dir` (`<common>/worktrees/<name>`) distinct from
+    `--git-common-dir`. Its committed copy of `.archive/` lacks the live
+    session state (in-progress manifest, notes, claim), which exists only in
+    the main checkout (issue #127). None for: non-git dirs, the main checkout
+    itself, and the `.bare` container layout (which has its own `.archive`
+    worktree and is handled by `archive_worktree`).
+    """
+    start = Path(start)
+    git_dir = _git_out("rev-parse", "--git-dir", cwd=start)
+    common = _git_out("rev-parse", "--git-common-dir", cwd=start)
+    if not git_dir or not common:
+        return None
+    common_path = _abs_git_path(common, start)
+    if _abs_git_path(git_dir, start) == common_path or common_path.name == ".bare":
+        return None
+    porcelain = _git_out("worktree", "list", "--porcelain", cwd=start)
+    if not porcelain:
+        return None
+    # The first stanza is always the main worktree. A bare main repo has no
+    # checkout to hold `.archive/`.
+    first = porcelain.split("\n\n", 1)[0].splitlines()
+    if not first or not first[0].startswith("worktree ") or "bare" in first[1:]:
+        return None
+    main = Path(first[0][len("worktree "):]).resolve()  # Windows: C:/x/y → Path ok
+    return main if main.is_dir() else None
+
+
+DRAFTS_DIRNAME = ".llm-dev-drafts"
+
+
+def ensure_drafts_dir(worktree_root: Path) -> Path:
+    """Create `<worktree>/.llm-dev-drafts/` with a `*` .gitignore (ignoring
+    itself too), so a session confined to a linked worktree can draft its
+    notes/handoff there without dirtying `git status`. end-session copies the
+    drafts into the archive via `--notes-file` / `--handoff-file`."""
+    d = Path(worktree_root) / DRAFTS_DIRNAME
+    d.mkdir(parents=True, exist_ok=True)
+    gi = d / ".gitignore"
+    if not gi.exists():
+        gi.write_text("*\n", encoding="utf-8")
+    return d
+
+
+def worktree_toplevel(start: Path) -> Path | None:
+    """Root of the working tree containing `start` (None outside git)."""
+    top = _git_out("rev-parse", "--show-toplevel", cwd=Path(start))
+    return Path(top).resolve() if top else None
 
 
 def archive_worktree(cwd: Path) -> Path | None:
@@ -260,6 +323,8 @@ def resolve_archive_dir(cwd: Path) -> Path | None:
       `.archive/transcripts/` exists, stopping at a `CLAUDE.md` boundary so a
       parent workspace's archive is never selected for a child project (unifies
       `init-session.find_transcripts_index` + `end-session._find_archive_dir`).
+    - Linked worktree of an in-place repo: the main checkout's archive
+      (`main_worktree`), announced on stderr (issue #127).
 
     The commit mechanism remains layout-specific (chosen by callers in 2b);
     this only locates where manifests/streams/index live.
@@ -270,7 +335,38 @@ def resolve_archive_dir(cwd: Path) -> Path | None:
     if aw is not None:
         return aw
 
-    current = cwd
+    # Linked worktree of an in-place repo: its `.archive/` is a stale committed
+    # copy. Resolve the same relative location in the main checkout instead
+    # (issue #127, silent-wrong-archive-target).
+    main = main_worktree(cwd)
+    if main is not None:
+        target = main
+        top = worktree_toplevel(cwd)
+        if top is not None:
+            try:
+                mapped = main / cwd.relative_to(top)
+                if mapped.is_dir():
+                    target = mapped
+            except ValueError:
+                pass
+        found = _walk_up_for_archive(target)
+        if found is not None:
+            print(f"Linked worktree detected: using archive at {found} "
+                  f"(main checkout), not the worktree's committed copy.",
+                  file=sys.stderr)
+            return found
+        local = _walk_up_for_archive(cwd)
+        if local is not None:
+            print(f"Warning: linked worktree detected, but the main checkout "
+                  f"{main} has no .archive/transcripts/; falling back to "
+                  f"{local}.", file=sys.stderr)
+        return local
+
+    return _walk_up_for_archive(cwd)
+
+
+def _walk_up_for_archive(start: Path) -> Path | None:
+    current = start
     while True:
         if (current / ".archive" / "transcripts").is_dir():
             return (current / ".archive").resolve()
