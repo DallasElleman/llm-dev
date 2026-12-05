@@ -27,8 +27,13 @@ Initialize a new conversation session for llm-dev transcript tracking.
    manifest on the selected stream, falling back to the latest cross-stream
    session (clearly labeled) when the stream has no prior session
 5. **Regenerates** the derived index `.archive/transcripts/_index.md` from the
-   manifests + per-stream JSON (the index is a build artifact, never
-   hand-edited)
+   manifests + per-stream JSON (the index is a local build artifact,
+   git-ignored and never committed or hand-edited)
+
+Init writes **no tracked file**: the manifest and notes are new untracked
+files, the index is ignored, and a stream claim is the in-progress manifest
+itself (nothing is written to `streams/<slug>.json`). A live session therefore
+never blocks another session's archive `pull --rebase`.
 
 ## After Running — Pick Up the Thread
 
@@ -114,10 +119,16 @@ The session initializes **exactly once**, on step 3.
 
 ### Contention (chosen stream already claimed)
 
-If `--stream <slug>` targets a claimed stream, the handler prints
-`STREAM_RECLAIM_NEEDED: <JSON>` (holder session id, title, notes file) and
-does not claim. Surface this with an `AskUserQuestion` confirm; if the user
-chooses to reclaim, re-invoke `--stream <slug> --force-stream --model <id>`.
+A stream is claimed iff some session manifest with `status: in-progress`
+names it; the holder is that manifest's `session_id`. If `--stream <slug>`
+targets a claimed stream, the handler prints `STREAM_RECLAIM_NEEDED: <JSON>`
+(holder session id, title, notes file) and does not claim. Surface this with an
+`AskUserQuestion` confirm; if the user chooses to reclaim, re-invoke
+`--stream <slug> --force-stream --model <id>` — the prior holder's manifest is
+marked `superseded` (its `/end-session` then reports the claim as reassigned).
+If two inits race for the same stream, the later starter backs off with the
+same `STREAM_RECLAIM_NEEDED` prompt (initialized as a free session) rather than
+double-claiming.
 
 ### Flags
 
@@ -130,7 +141,8 @@ chooses to reclaim, re-invoke `--stream <slug> --force-stream --model <id>`.
 The selected stream determines which prior handoff is loaded as resume
 context (stream-aware), whether the notes/handoff/transcript filenames include
 the stream slug, and which `.archive/streams/<slug>.json` file `/end-session`
-releases the claim in.
+updates (`last_touched`/`last_handoff`) when the session's manifest completes,
+releasing the claim.
 
 ## Session Notes (Living Document)
 

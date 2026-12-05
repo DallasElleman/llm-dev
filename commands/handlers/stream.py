@@ -35,8 +35,10 @@ def cmd_list(archive_dir: Path, all_streams: bool) -> int:
     if not visible:
         print("No streams" + ("" if all_streams else " (archived hidden; use --all)") + ".")
         return 0
+    held = _streams.claims(archive_dir)
     for s in visible:
-        claim = "unclaimed" if s.claim is None else f"claimed by {s.claim[:8]}…"
+        holder = (held.get(s.slug) or {}).get("session_id")
+        claim = "unclaimed" if holder is None else f"claimed by {holder[:8]}…"
         print(f"  {s.slug:24s} {s.status:8s} {claim:24s} last: {s.last_touched}")
     return 0
 
@@ -80,8 +82,10 @@ def cmd_rename(archive_dir: Path, old_slug: str, new_slug: str) -> int:
 
 def cmd_join(archive_dir: Path, slug: str, session_id: str, nnn: str,
              yyyymmdd: str, notes_dir: Path, now_iso: str) -> int:
-    """Claim `slug` from inside an in-flight free session. Renames the
-    in-flight session-notes file to include the slug."""
+    """Claim `slug` from inside an in-flight free session: point the
+    session's in-progress manifest at it (the manifest IS the claim — nothing
+    tracked is written). Renames the in-flight session-notes file to include
+    the slug."""
     try:
         result = _streams.claim(archive_dir, slug=slug, session_id=session_id,
                                 now_iso=now_iso, force=False)
@@ -91,6 +95,11 @@ def cmd_join(archive_dir: Path, slug: str, session_id: str, nnn: str,
     if not result.claimed:
         print(f"Stream `{slug}` is claimed by another session: "
               f"{result.previous_holder}", file=sys.stderr)
+        return 1
+    if _streams.set_session_stream(archive_dir, session_id, slug) is None:
+        print(f"No in-progress session manifest for {session_id!r}; run "
+              f"/llm-dev:init-session first (or pass --session-id).",
+              file=sys.stderr)
         return 1
     # Rename in-flight notes file
     old = notes_dir / f"{yyyymmdd}-{nnn}-session-notes.md"
@@ -104,14 +113,36 @@ def cmd_join(archive_dir: Path, slug: str, session_id: str, nnn: str,
 
 def cmd_release(archive_dir: Path, slug: str, session_id: str,
                 now_date: str) -> int:
-    result = _streams.release(archive_dir, slug=slug, session_id=session_id,
-                              new_handoff=None, now_date=now_date)
-    if result.stolen:
-        print(f"Cannot release: stream is claimed by {result.actual_holder}.",
+    """Release this session's claim: its in-progress manifest stops naming
+    the stream (the session becomes free). Writes nothing tracked."""
+    holder = _streams.claim_holder(archive_dir, slug)
+    if holder is not None and holder.get("session_id") != session_id:
+        print(f"Cannot release: stream is claimed by {holder.get('session_id')}.",
               file=sys.stderr)
         return 1
+    path = _streams.set_session_stream(archive_dir, session_id, None)
+    if path is not None:
+        _unslug_notes(archive_dir, path, slug)
     print(f"Released stream `{slug}`.")
     return 0
+
+
+def _unslug_notes(archive_dir: Path, manifest_path: Path, slug: str) -> None:
+    """A released (now free) session's notes go back to the flat name, so
+    end-session — which resolves no stream for it — still finds them."""
+    m = _manifest.read_manifest(manifest_path) or {}
+    n = m.get("number")
+    if not isinstance(n, int):
+        return
+    day = manifest_path.parent.name[:8]
+    notes_dir = archive_dir / "session-notes"
+    slugged = notes_dir / f"{day}-{n:03d}-{slug}-session-notes.md"
+    flat = notes_dir / f"{day}-{n:03d}-session-notes.md"
+    if slugged.exists() and not flat.exists():
+        slugged.rename(flat)
+        m.setdefault("files", {})["notes"] = f"session-notes/{flat.name}"
+        _manifest.write_manifest(archive_dir, manifest_path.parent.name, m)
+        print(f"Renamed notes: {slugged.name} → {flat.name}")
 
 
 def _detect_inflight_nnn(archive_dir: Path, session_id: str | None) -> str | None:
@@ -199,12 +230,11 @@ def main(argv: list[str] | None = None) -> int:
                         now_iso=datetime.now().strftime("%Y-%m-%dT%H:%MZ"))
     if args.cmd == "release":
         session_id = args.session_id or _session.find_session_id(Path.cwd())
-        held = next((s for s in _streams.list_streams(archive_dir)
-                     if s.claim == session_id), None)
-        if held is None:
+        held = _streams.streams_held_by(archive_dir, session_id)
+        if not held:
             print("This session holds no stream claim.", file=sys.stderr)
             return 1
-        return cmd_release(archive_dir=archive_dir, slug=held.slug,
+        return cmd_release(archive_dir=archive_dir, slug=held[0],
                            session_id=session_id,
                            now_date=datetime.now().strftime("%Y-%m-%d %H:%M"))
     parser.error(f"Unknown subcommand: {args.cmd}")

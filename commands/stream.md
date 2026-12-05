@@ -12,8 +12,12 @@ named, persistent units of work, each stored as its own JSON file at
 `.archive/streams/<slug>.json` (the legacy `## Streams` table in
 `CURRENT-TODOs.md` is retired — it was migrated into per-stream JSON). The
 human-readable stream table is rendered into the derived
-`.archive/transcripts/_index.md`. Sessions claim one stream (or stay "free")
-via `/llm-dev:init-session` or `/llm-dev:stream join`.
+`.archive/transcripts/_index.md` (git-ignored, regenerated locally). Sessions
+claim one stream (or stay "free") via `/llm-dev:init-session` or
+`/llm-dev:stream join`. A claim is not stored in the stream file: a stream is
+claimed iff an in-progress session manifest
+(`.archive/sessions/<dir>/manifest.json`, untracked while live) names it, so
+claiming and releasing never dirty a tracked file.
 
 ## Subcommands
 
@@ -25,8 +29,10 @@ via `/llm-dev:init-session` or `/llm-dev:stream join`.
   without it the handler falls back to matching your session id against the
   in-progress session manifests (less reliable when multiple sessions run
   concurrently). Optional `--session-id` overrides live Grok/Claude discovery.
-- `release` — release this session's stream claim (session becomes free).
-  Optional `--session-id` overrides live discovery.
+  Sets the stream on the session's in-progress manifest (requires one).
+- `release` — release this session's stream claim (session becomes free): its
+  manifest stops naming the stream and the notes file returns to the flat
+  name. Optional `--session-id` overrides live discovery.
 - `pause <slug>` — set status to paused.
 - `resume <slug>` — set status to active.
 - `archive <slug>` — set status to archived (refuses if currently claimed).

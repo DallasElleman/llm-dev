@@ -7,7 +7,10 @@ byte-identical, so the index is convergent and never produces a structural merge
 conflict. Friendly NNN numbers preserve distinct stored numbers; genuine
 collisions (two manifests with the SAME number) are normalized deterministically
 by (started_at, conversation_id) so concurrent starts self-heal without ever
-creating a new collision. Stays at `.archive/transcripts/_index.md`.
+creating a new collision. Stays at `.archive/transcripts/_index.md`, which is
+git-ignored (`.archive/.gitignore`) and never committed (0.28.0, #81): it is
+regenerated locally on init/end, so it can never disagree with committed inputs
+or dirty a tracked file mid-session.
 
 Stdlib only; Python 3.12+. Malformed manifests are skipped-with-warning by
 iter_manifests; a hostile manifest can never abort a full regen.
@@ -21,10 +24,10 @@ import _streams
 
 PREAMBLE = """# Conversation Transcripts Archive
 
-This index is a DERIVED build artifact. Do not hand-edit — it is regenerated
-from the per-session manifests in `.archive/sessions/*/manifest.json` and the
-per-stream files in `.archive/streams/*.json`. Two regenerations are
-byte-identical.
+This index is a DERIVED build artifact (git-ignored, never committed). Do not
+hand-edit — it is regenerated from the per-session manifests in
+`.archive/sessions/*/manifest.json` and the per-stream files in
+`.archive/streams/*.json`. Two regenerations are byte-identical.
 
 ## Streams
 """
@@ -64,15 +67,19 @@ def _assign_numbers(manifests: list[dict]) -> list[int]:
 
 def _render_streams(archive_dir: Path) -> str:
     streams = _streams.list_streams(archive_dir)
+    # Claim/Since are derived from in-progress manifests (the manifest is the
+    # claim); stored legacy claim fields are ignored.
+    held = _streams.claims(archive_dir)
     header = ("| Slug | Name | Status | Claim | Since | Last Touched | "
               "Last Handoff | Branch | Worktree |")
     sep = "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"
     lines = [header, sep]
     for s in streams:
+        holder = held.get(s.slug)
         cells = [
             s.slug, s.name, s.status,
-            s.claim if s.claim is not None else "unclaimed",
-            s.since if s.since is not None else "—",
+            holder["session_id"] if holder else "unclaimed",
+            (holder.get("started_at") or "—") if holder else "—",
             s.last_touched or "",
             s.last_handoff if s.last_handoff is not None else "",
             s.branch if s.branch is not None else "",
@@ -87,8 +94,16 @@ def _render_session(m: dict, number: int) -> str:
     files = m.get("files") or {}
     transcript = files.get("transcript") or "(no transcript)"
     started = m.get("started_at") or ""
-    ended = m.get("ended_at") or ("[In Progress]"
-                                  if m.get("status") != "complete" else "")
+    status = m.get("status")
+    if m.get("ended_at"):
+        ended = m["ended_at"]
+    elif status == _manifest.STATUS_SUPERSEDED:
+        # Still not ended, but its stream was force-reclaimed by another session.
+        ended = f"[Superseded by {m.get('superseded_by') or 'another session'}]"
+    elif status != _manifest.STATUS_COMPLETE:
+        ended = "[In Progress]"
+    else:
+        ended = ""
     stream = m.get("stream") or "—"
     contributor = m.get("contributor") or ""
     model = m.get("model") or ""

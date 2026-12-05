@@ -16,6 +16,15 @@ from pathlib import Path
 
 MANIFEST_NAME = "manifest.json"
 
+# Manifest `status` vocabulary. An in-progress manifest that names a stream IS
+# that stream's claim (0.28.0); a force-reclaim marks the prior holder's
+# manifest `superseded` (the session may still be live, but no longer holds
+# the stream). end-session finalizes any live manifest to `complete`.
+STATUS_IN_PROGRESS = "in-progress"
+STATUS_SUPERSEDED = "superseded"
+STATUS_COMPLETE = "complete"
+LIVE_STATUSES = (STATUS_IN_PROGRESS, STATUS_SUPERSEDED)
+
 
 def canonical_json(obj) -> str:
     """Deterministic, byte-stable JSON: sorted keys, 2-space indent, UTF-8,
@@ -125,17 +134,13 @@ def read_manifest(path: Path) -> dict | None:
         return None
 
 
-def iter_manifests(archive_dir: Path) -> list[dict]:
-    """Scan `sessions/*/manifest.json`, returning the parsed dicts.
-
-    Malformed manifests are skipped with a stderr warning (never raised), so a
-    hostile manifest can't break consumers (index regen). Order is by dir name
-    for determinism; callers re-sort by manifest contents.
-    """
+def iter_manifest_entries(archive_dir: Path) -> list[tuple[Path, dict]]:
+    """Like iter_manifests, but yields `(path, data)` pairs so callers can
+    rewrite a manifest in place (e.g. marking it superseded)."""
     import sys
     archive_dir = Path(archive_dir)
     sessions = archive_dir / "sessions"
-    out: list[dict] = []
+    out: list[tuple[Path, dict]] = []
     if not sessions.is_dir():
         return out
     for d in sorted(p for p in sessions.iterdir() if p.is_dir()):
@@ -143,8 +148,18 @@ def iter_manifests(archive_dir: Path) -> list[dict]:
         if not mf.exists():
             continue
         data = read_manifest(mf)
-        if data is None:
+        if not isinstance(data, dict):
             print(f"warning: skipping malformed manifest: {mf}", file=sys.stderr)
             continue
-        out.append(data)
+        out.append((mf, data))
     return out
+
+
+def iter_manifests(archive_dir: Path) -> list[dict]:
+    """Scan `sessions/*/manifest.json`, returning the parsed dicts.
+
+    Malformed manifests are skipped with a stderr warning (never raised), so a
+    hostile manifest can't break consumers (index regen). Order is by dir name
+    for determinism; callers re-sort by manifest contents.
+    """
+    return [data for _, data in iter_manifest_entries(archive_dir)]
