@@ -33,6 +33,7 @@ import subprocess
 import sys
 import unicodedata
 from collections import Counter
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -163,12 +164,34 @@ def format_index_timestamp(iso_ts: str) -> str:
         return iso_ts
 
 
+@dataclass
+class ReleaseResult:
+    released: bool
+    stolen: bool = False
+    actual_holder: str | None = None
+    since: str | None = None
+
+
 def release_claim_for_session(archive_dir: Path, slug: str, session_id: str,
-                              new_handoff, now_date: str):
-    """Release `slug` if held by `session_id` (per-stream JSON). Returns the
-    release result; if stolen, the stream file is left untouched."""
-    return _streams.release(archive_dir, slug=slug, session_id=session_id,
-                            new_handoff=new_handoff, now_date=now_date)
+                              new_handoff, now_date: str) -> ReleaseResult:
+    """End-of-session stream bookkeeping. The claim itself is released by the
+    session's manifest becoming `complete` (claims derive from in-progress
+    manifests); this records the persistent fields (`last_touched`,
+    `last_handoff`) — dropping any legacy stored claim — unless another
+    session took the stream (force-reclaim / newer in-progress manifest), in
+    which case the stream file is left untouched and the taker reported."""
+    taker = _streams.taken_from(archive_dir, slug, session_id)
+    if taker is None and not _streams.stream_path(archive_dir, slug).exists():
+        print(f"\nWarning: stream `{slug}` has no file at "
+              f"{_streams.stream_path(archive_dir, slug)}; nothing to update.",
+              file=sys.stderr)
+        return ReleaseResult(released=False)
+    if taker is not None:
+        return ReleaseResult(released=False, stolen=True,
+                             actual_holder=taker.get("session_id"),
+                             since=taker.get("started_at"))
+    _streams.touch(archive_dir, slug, now_date=now_date, new_handoff=new_handoff)
+    return ReleaseResult(released=True)
 
 
 def is_container_layout(archive_dir: Path) -> bool:
@@ -179,7 +202,10 @@ def is_container_layout(archive_dir: Path) -> bool:
 
 def prepend_stolen_note(handoff_body: str, slug: str, actual_holder: str,
                        since: str) -> str:
-    """Prepend a 'claim was reassigned' admonition to the handoff body."""
+    """Prepend a 'claim was reassigned' admonition to the handoff body.
+    Idempotent: a `--force` re-run does not stack a second note."""
+    if handoff_body.startswith(f"> **Note**: this session's claim on `{slug}` was reassigned"):
+        return handoff_body
     note = (
         f"> **Note**: this session's claim on `{slug}` was reassigned "
         f"mid-flow. The current stream owner is `{actual_holder}` "
@@ -451,10 +477,9 @@ class TranscriptGenerator:
             if self._manifest_stream:
                 self.stream_slug = self._manifest_stream
             else:
-                held = next((s for s in _streams.list_streams(self.archive_dir)
-                             if s.claim == self.session_id), None)
-                if held is not None:
-                    self.stream_slug = held.slug
+                held = _streams.streams_held_by(self.archive_dir, self.session_id)
+                if held:
+                    self.stream_slug = held[0]
 
         transcript_filename = build_transcript_filename(
             self.date_yyyymmdd, self.session_num_padded,
@@ -552,7 +577,10 @@ class TranscriptGenerator:
 
         matches = [m for m in _manifest.iter_manifests(self.archive_dir)
                    if _as_int(m.get("number")) == self.session_num]
-        in_progress = [m for m in matches if m.get("status") == "in-progress"]
+        # A `superseded` manifest is still a live session (its stream was
+        # force-reclaimed by another), so it resolves like an in-progress one.
+        in_progress = [m for m in matches
+                       if m.get("status") in _manifest.LIVE_STATUSES]
         if len(in_progress) > 1:
             raise ValueError(
                 f"ambiguous: {len(in_progress)} in-progress manifests for "
@@ -1777,9 +1805,41 @@ class TranscriptGenerator:
         """
         return (self.project_dir / ".git").exists()
 
+    def _record_sync(self, *, committed: bool, pushed: bool | None,
+                     warnings: list[str] | None = None) -> None:
+        """Record the archive commit/push outcome for the final report.
+        `pushed=None` means no push was requested (--no-push)."""
+        self._sync = {"committed": committed, "pushed": pushed,
+                      "warnings": list(warnings or [])}
+
+    def _sync_incomplete(self) -> bool:
+        sync = getattr(self, "_sync", None)
+        return bool(sync) and (not sync["committed"] or sync["pushed"] is False)
+
+    def _report_sync_incomplete(self) -> None:
+        """Machine-readable signal (exit stays 0, per the handler convention)
+        when the archive was not committed, or committed but not pushed."""
+        if self._sync_incomplete():
+            print("ARCHIVE_SYNC_INCOMPLETE: " + json.dumps(self._sync, ensure_ascii=False))
+
     def _git_commit_transcripts(self) -> None:
-        """Auto-commit transcript, index, changelog, session-notes, and handoff."""
+        """Auto-commit transcript, changelog, manifest, session-notes, handoff
+        and the stream file. The derived `_index.md` is never committed (#81):
+        it is git-ignored via `.archive/.gitignore`, and a legacy tracked copy
+        is untracked (`git rm --cached`) in this same commit."""
         if not self._is_git_repo():
+            return
+
+        # #122: an `.archive/` that is its own repository (e.g. a git
+        # submodule) outside the container layout can't be committed from the
+        # parent. Fail loudly instead of warning and reporting success.
+        if (not is_container_layout(self.archive_dir)
+                and (self.archive_dir / ".git").exists()):
+            msg = (f"{self.archive_dir} is its own git repository (submodule or "
+                   f"nested repo), which end-session does not support")
+            print(f"\nError: Archive NOT committed: {msg}. Commit the archive "
+                  f"records manually inside {self.archive_dir}.")
+            self._record_sync(committed=False, pushed=False, warnings=[msg])
             return
 
         try:
@@ -1790,9 +1850,15 @@ class TranscriptGenerator:
             transcript_rel = self.output_file.relative_to(self.project_dir)
             files_to_commit.append(str(transcript_rel))
 
-            # Index file
-            index_rel = self.index_path.relative_to(self.project_dir)
-            files_to_commit.append(str(index_rel))
+            # Ignore rule for the derived index (created on first 0.28 end, or
+            # for archives initialized before it existed); legacy repos with
+            # a tracked `_index.md` get it `rm --cached` in this commit.
+            _archive.ensure_archive_gitignore(self.archive_dir)
+            files_to_commit.append(str(
+                (self.archive_dir / _archive.ARCHIVE_GITIGNORE).relative_to(self.project_dir)))
+            if _archive.untrack_index(self.archive_dir):
+                print("Untracked the derived index (transcripts/_index.md) — it "
+                      "stays on disk, git-ignored, regenerated on init/end.")
 
             # Changelog file
             changelog_rel = self.changelog_path.relative_to(self.project_dir)
@@ -1864,14 +1930,15 @@ class TranscriptGenerator:
                     files_to_commit.append(
                         str(stream_file.relative_to(self.project_dir))
                     )
+                    # Keep the local (untracked) index's stream row current.
+                    _index_gen.write_index(self.archive_dir)
                 if result.stolen and session_handoff_path.exists():
-                    held = _streams.read_stream(self.archive_dir, self.stream_slug)
                     body = session_handoff_path.read_text(encoding="utf-8")
                     session_handoff_path.write_text(
                         prepend_stolen_note(
                             body, slug=self.stream_slug,
                             actual_holder=result.actual_holder,
-                            since=(held.since if held and held.since else "unknown"),
+                            since=result.since or "unknown",
                         ),
                         encoding="utf-8",
                     )
@@ -1893,9 +1960,35 @@ class TranscriptGenerator:
                     str((self.project_dir / p).relative_to(self.archive_dir))
                     for p in files_to_commit
                 ]
-                _archive.archive_sync(self.archive_dir, container_paths,
-                                      commit_message, push=getattr(self, 'push', True))
-                print(f"\nArchive synced: {commit_message}")
+                push = getattr(self, 'push', True)
+                result = _archive.archive_sync(self.archive_dir, container_paths,
+                                               commit_message, push=push)
+                # #123: report what actually happened. archive_sync's
+                # pull --rebase/push failures are non-fatal (the local commit
+                # is durable) but must never print as a successful sync.
+                warnings = result.get("warnings") or []
+                if not result.get("committed"):
+                    print(f"\nArchive NOT committed: nothing staged for "
+                          f"{commit_message!r}.")
+                    for w in warnings:
+                        print(f"  Warning: {w}")
+                    self._record_sync(committed=False, pushed=False, warnings=warnings
+                                      or ["archive_sync staged nothing"])
+                elif result.get("pushed"):
+                    print(f"\nArchive synced: {commit_message}")
+                    self._record_sync(committed=True, pushed=True, warnings=warnings)
+                elif not push:
+                    print(f"\nArchive committed locally (push skipped, --no-push): "
+                          f"{commit_message}")
+                    self._record_sync(committed=True, pushed=None, warnings=warnings)
+                else:
+                    print(f"\nArchive committed locally, NOT pushed: {commit_message}")
+                    for w in warnings:
+                        print(f"  Warning: {w}")
+                    print(f"  The commit is durable in {self.archive_dir}; after "
+                          f"resolving the above, push it with /llm-dev:archive-sync "
+                          f"(or `git pull --rebase && git push` there).")
+                    self._record_sync(committed=True, pushed=False, warnings=warnings)
             else:
                 subprocess.run(
                     ['git', 'add'] + files_to_commit,
@@ -1910,19 +2003,37 @@ class TranscriptGenerator:
                     capture_output=True
                 )
                 print(f"\nGit commit successful: {commit_message}")
+                self._record_sync(committed=True, pushed=None)
                 self._git_push()
 
         except subprocess.CalledProcessError as e:
-            # Don't fail if git commit fails - just report it
-            print(f"\nWarning: Git commit failed: {e}")
+            # Don't abort the handler — but never let a failed commit read as
+            # success (#122: e.g. git rejecting paths inside a submodule).
+            detail = e.stderr.decode(errors="replace") if isinstance(e.stderr, bytes) \
+                else (e.stderr or "")
+            msg = f"{e}" + (f": {detail.strip()}" if detail.strip() else "")
+            print(f"\nError: Archive NOT committed — git failed: {msg}")
+            self._record_sync(committed=False, pushed=False, warnings=[msg])
         except Exception as e:
-            print(f"\nWarning: Could not commit to git: {e}")
+            print(f"\nError: Archive NOT committed — {type(e).__name__}: {e}")
+            self._record_sync(committed=False, pushed=False,
+                              warnings=[f"{type(e).__name__}: {e}"])
 
     def _git_push(self) -> None:
         """Best-effort push of the archive commit. No-op unless self.push.
         Non-fatal: a failure (no upstream, detached HEAD, no remote) warns
-        and leaves the local commit in place."""
+        and leaves the local commit in place — recorded as NOT pushed so the
+        final report is honest."""
         if not getattr(self, 'push', True):
+            return
+        remotes = subprocess.run(
+            ['git', 'remote'], cwd=str(self.project_dir),
+            capture_output=True, text=True, check=False,
+        ).stdout.strip()
+        if not remotes:
+            # A local-only project has nothing to push: not a sync problem
+            # (pushed stays None, like --no-push).
+            print("No git remote configured — archive committed locally (nothing to push).")
             return
         branch = subprocess.run(
             ['git', 'rev-parse', '--abbrev-ref', 'HEAD'],
@@ -1932,10 +2043,15 @@ class TranscriptGenerator:
             subprocess.run(['git', 'push'], cwd=str(self.project_dir),
                            check=True, capture_output=True)
             print("Pushed to remote.")
+            if getattr(self, "_sync", None):
+                self._sync["pushed"] = True
         except subprocess.CalledProcessError as e:
             stderr = e.stderr.decode().strip() if isinstance(e.stderr, bytes) else str(e.stderr or '').strip()
             print(f"\nWarning: git push failed ({stderr}). "
                   f"Push manually with: git push -u origin {branch}")
+            if getattr(self, "_sync", None):
+                self._sync["pushed"] = False
+                self._sync["warnings"].append(f"push: {stderr}")
 
     def _report_uncommitted_project_changes(self) -> None:
         """Report project-file changes left uncommitted by the archive commit.
@@ -2147,7 +2263,15 @@ class TranscriptGenerator:
         self._git_commit_transcripts()
         self._report_uncommitted_project_changes()
 
-        print(f"\nDone! Conversation {self.session_num_padded} archived successfully.")
+        if self._sync_incomplete():
+            self._report_sync_incomplete()
+            state = ("committed locally but NOT pushed"
+                     if self._sync["committed"] else "NOT committed")
+            print(f"\nDone (with problems): conversation {self.session_num_padded}'s "
+                  f"records are written, but the archive is {state} — see the "
+                  f"warnings above.")
+        else:
+            print(f"\nDone! Conversation {self.session_num_padded} archived successfully.")
 
 
 def main():

@@ -152,7 +152,8 @@ Wind the session down — finalize session notes, write a handoff document, and 
 
 **Stream behavior** — if the session held a stream claim:
 - Handoff and transcript filenames include the stream slug
-- The stream's registry row is updated: `Claim` → `unclaimed`, `Since` → `—`, `Last Touched` → now, `Last Handoff` → new path
+- The claim is released by the session's manifest becoming `complete`; the stream's `.archive/streams/<slug>.json` gets `last_touched` → now, `last_handoff` → new path
+- The archive commit never includes the derived `_index.md` (git-ignored, regenerated locally); if the push fails, the handler says "NOT pushed" with the git warning instead of reporting success
 
 **Arguments:**
 - `<number>` — session number (from `/init-session`)
@@ -166,7 +167,7 @@ Wind the session down — finalize session notes, write a handoff document, and 
 
 ### /stream
 
-Manage work streams within a project. Streams are named, persistent units of work registered in the `## Streams` table of `CURRENT-TODOs.md`. Sessions claim one stream (or run free) at `/init-session` time, and release the claim when `/end-session` runs.
+Manage work streams within a project. Streams are named, persistent units of work stored as `.archive/streams/<slug>.json`. Sessions claim one stream (or run free) at `/init-session` time, and release the claim when `/end-session` runs.
 
 ```
 /llm-dev:stream <subcommand> [args]
@@ -301,9 +302,10 @@ Archives include:
 Streams let multiple parallel workstreams (features, bugfixes, experiments) live in the same project without interfering with each other's handoffs and transcripts.
 
 **How it works:**
-- Streams are registered in the `## Streams` table in `CURRENT-TODOs.md`
-- Each stream has a slug, name, status (`active`/`paused`/`archived`), and a `Claim` column showing which session currently owns it
-- A session can claim one stream at `/init-session` time; the claim is released automatically when `/end-session` runs
+- Streams are registered as per-stream JSON files at `.archive/streams/<slug>.json` (the legacy `## Streams` table in `CURRENT-TODOs.md` is retired)
+- Each stream has a slug, name, and status (`active`/`paused`/`archived`); the derived index's `Claim` column shows which session currently owns it
+- A stream is claimed iff an in-progress session manifest names it — nothing claim-related is written to a tracked file, so a live session never dirties the archive
+- A session can claim one stream at `/init-session` time; the claim is released automatically when `/end-session` completes its manifest
 - Claimed-stream sessions use `YYYYMMDD-NNN-<slug>-session-handoff.md` filenames so handoffs and transcripts are scoped to the stream
 - A free session (no stream) runs the normal flat filename scheme
 
@@ -313,7 +315,7 @@ new → active (unclaimed) → claimed → active (unclaimed) → ... → archiv
                         ↘ paused ↗
 ```
 
-**Registry table** (in `CURRENT-TODOs.md`):
+**Stream table** (rendered into the derived, git-ignored `.archive/transcripts/_index.md`):
 
 | Slug | Name | Status | Claim | Since | Last Touched | Last Handoff |
 |---|---|---|---|---|---|---|

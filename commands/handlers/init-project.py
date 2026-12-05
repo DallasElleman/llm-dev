@@ -492,6 +492,10 @@ def phase5_initialize_archive(info: dict, dry_run: bool) -> None:
         (artifacts_path / ".gitkeep").touch()
         (session_notes_path / ".gitkeep").touch()
         (session_handoff_path / ".gitkeep").touch()
+        (transcripts_path / ".gitkeep").touch()
+        # The derived _index.md is regenerated locally, never committed (#81).
+        _archive.ensure_archive_gitignore(archive_path)
+        print("Created: .archive/.gitignore (ignores derived transcripts/_index.md)")
 
         print(f"Created: .archive/transcripts/")
         print(f"Created: .archive/artifacts/")

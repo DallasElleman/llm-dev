@@ -21,15 +21,28 @@ per-stream `.archive/streams/<slug>.json`, and a derived `_index.md`.
 3. Writes `streams/*.json` from the `## Streams` table, then removes that block
    from `CURRENT-TODOs.md` (prose `## Stream: <slug>` sections are preserved).
 4. Regenerates `_index.md` as a derived artifact.
+5. **0.28.0 steps** (run even when no legacy `_index.md` exists):
+   - Strips stored `claim`/`since` keys from every `streams/*.json` (claims
+     now derive from in-progress session manifests).
+   - Stops tracking the derived index: if `transcripts/_index.md` is tracked,
+     it is `git rm --cached` (the file stays on disk) and `.archive/.gitignore`
+     (ignoring it) is created and staged. These are **staged, not committed** —
+     commit them yourself, or let the next `/end-session` include them (it also
+     does this untracking on its own when it finds a tracked index).
 
 ## Safety contract
 
 - **`--dry-run`** writes nothing — it only reports what would change. Always run
   this first and review the report.
 - **Idempotent**: re-running is a no-op (existing manifests/streams are left
-  untouched).
+  untouched). An index entry whose session number already has a manifest
+  (including sessions created natively by `/init-session` under
+  `<date>-<uuid>` dirs) is skipped, so running it on an already-migrated
+  archive only applies the 0.28.0 steps.
 - **Reversible**: the migrator only *adds* files plus one `CURRENT-TODOs.md`
-  edit. To revert, use `git checkout`/`git clean` on the archive paths.
+  edit, rewrites stream files without legacy claim keys, and stages the
+  index untracking. To revert, use `git restore --staged`, `git checkout`, and
+  `git clean` on the archive paths.
 
 ## Usage
 
@@ -46,4 +59,6 @@ set; otherwise the plugin directory shown in this command's listing. Do not
 expand an empty env var.
 
 The handler always exits 0 and prints a JSON report
-(`{"ok", "dry_run", "manifests", "manifests_written", "streams", "warnings"}`).
+(`{"ok", "dry_run", "manifests", "manifests_written", "streams",
+"claims_stripped", "index_untracked", "warnings"}`; under `--dry-run`,
+`claims_stripped` / `index_untracked` say what *would* change).

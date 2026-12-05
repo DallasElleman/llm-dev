@@ -44,6 +44,52 @@ def _seed_archive_skeleton(archive_wt: Path) -> None:
         sub = archive_wt / d
         sub.mkdir(parents=True, exist_ok=True)
         (sub / ".gitkeep").touch()
+    ensure_archive_gitignore(archive_wt)
+
+
+# The derived index is regenerated locally from manifests on init/end and is
+# never committed (#81): a tracked copy is dirtied by every live session, which
+# blocks `pull --rebase` in a shared archive worktree (#123). `.archive/.gitignore`
+# covers both layouts (the in-place `.archive/` dir and the container's
+# `.archive/` worktree root).
+INDEX_REL = "transcripts/_index.md"
+ARCHIVE_GITIGNORE = ".gitignore"
+
+
+def ensure_archive_gitignore(archive_dir: Path) -> bool:
+    """Make `<archive>/.gitignore` ignore the derived index. Returns True when
+    the file was created or changed."""
+    gi = Path(archive_dir) / ARCHIVE_GITIGNORE
+    try:
+        text = gi.read_text(encoding="utf-8") if gi.exists() else ""
+    except OSError:
+        text = ""
+    lines = [l.strip() for l in text.splitlines()]
+    if INDEX_REL in lines or f"/{INDEX_REL}" in lines:
+        return False
+    prefix = text if (not text or text.endswith("\n")) else text + "\n"
+    gi.write_text(prefix + INDEX_REL + "\n", encoding="utf-8")
+    return True
+
+
+def index_is_tracked(archive_dir: Path) -> bool:
+    """True when `<archive>/transcripts/_index.md` is in git's index (legacy)."""
+    return _git("ls-files", "--error-unmatch", "--", INDEX_REL,
+                cwd=Path(archive_dir), check=False).returncode == 0
+
+
+def untrack_index(archive_dir: Path) -> bool:
+    """One-time legacy migration: if the derived index is still tracked,
+    ensure the ignore rule and STAGE `git rm --cached` of the index plus the
+    `.gitignore` (the file stays on disk). The caller commits. Returns True
+    when the index was tracked (and is now staged for removal)."""
+    archive_dir = Path(archive_dir)
+    if not index_is_tracked(archive_dir):
+        return False
+    ensure_archive_gitignore(archive_dir)
+    _git("rm", "--cached", "-q", "--", INDEX_REL, cwd=archive_dir)
+    _git("add", "--", ARCHIVE_GITIGNORE, cwd=archive_dir)
+    return True
 
 
 def bootstrap_greenfield(container: Path, default_branch: str = "main") -> Path:
@@ -286,7 +332,13 @@ def archive_sync(archive_dir: Path, paths: list[str], message: str,
     Lock-guarded so concurrent triggers can't collide on the index. Returns
     {"committed": bool, "pushed": bool, "warnings": [str]}. Push failures
     (no remote / offline / non-fast-forward after rebase) are non-fatal: the
-    local commit is durable and will push next time.
+    local commit is durable and will push next time — but callers MUST surface
+    `pushed: False` + warnings rather than report a sync (#123).
+
+    Deliberately a plain `pull --rebase` (no `--autostash`): in a shared
+    `.archive/` worktree, autostash would stash OTHER live sessions' files and
+    a pop conflict would leave markers in their state. Live sessions never
+    dirty tracked files (0.28.0), so a refusal here means real foreign dirt.
     """
     archive_dir = Path(archive_dir)
     result: dict = {"committed": False, "pushed": False, "warnings": []}

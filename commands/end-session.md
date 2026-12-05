@@ -173,11 +173,16 @@ next session, then archive this conversation as a JSON transcript.
 
 If the session held a stream claim at end time:
 - Handoff and transcript filenames include the stream slug.
-- The stream's `.archive/streams/<slug>.json` file is updated: `claim` →
-  `null`, `since` → `null`, `last_touched` → now, `last_handoff` → new path.
-- If another session reclaimed the stream mid-flow, the handoff body is
-  prepended with a "claim was reassigned" note and the stream file is
-  left untouched.
+- The claim is released by the session's manifest becoming `complete` (a
+  stream is claimed iff an in-progress manifest names it; nothing claim-related
+  is stored in the stream file).
+- The stream's `.archive/streams/<slug>.json` file is updated with its
+  persistent fields only: `last_touched` → now, `last_handoff` → new path
+  (legacy `claim`/`since` keys are dropped).
+- If another session reclaimed the stream mid-flow (this session's manifest
+  was marked `superseded`, or a newer in-progress manifest names the stream),
+  the handoff body is prepended with a "claim was reassigned" note and the
+  stream file is left untouched.
 
 If the session was free, today's behavior is preserved: flat filenames
 and no stream interaction.
@@ -209,15 +214,30 @@ and no stream interaction.
 5. **Finalizes the manifest** — Sets `ended_at`, `status: complete`, `title`,
    `conversation_id`, and the `files` map on this session's manifest
 6. **Regenerates the derived index** — `.archive/transcripts/_index.md` is
-   re-rendered from the manifests + per-stream JSON (a build artifact, never
-   hand-edited)
+   re-rendered from the manifests + per-stream JSON (a local build artifact:
+   git-ignored via `.archive/.gitignore`, never committed or hand-edited)
 7. **Updates CHANGELOG** — Adds new entry at top (reverse-chronological)
 8. **Commits the bundle by layout** — container (`.archive/` worktree of
    `llm-dev-archive`) → archive sync; in-place `.archive/` → `git add`/`commit`
    on the current branch. Stages transcript + manifest + per-stream JSON +
-   index + CHANGELOG + session-notes + session-handoff. A missing handoff at the
+   CHANGELOG + session-notes + session-handoff + `.archive/.gitignore`. In a
+   legacy archive whose `_index.md` is still tracked, the same commit
+   `git rm --cached`s it (the file stays on disk). A missing handoff at the
    resolved slug is a hard error (pass `--no-handoff` to archive without one).
-9. **Pushes the commit** — Pushes by default (best-effort and non-fatal; a missing upstream just warns). Pass `--no-push` to skip.
+   An `.archive/` that is its own repository (e.g. a submodule) outside the
+   container layout is reported as **Archive NOT committed**.
+9. **Pushes the commit** — Pushes by default (best-effort and non-fatal). The
+   container sync uses a plain `git pull --rebase` (no `--autostash`) before
+   pushing; if that or the push fails, the handler prints **Archive committed
+   locally, NOT pushed** with every git warning instead of "Archive synced".
+   Pass `--no-push` to skip.
+
+Whenever the archive was not committed, or committed but not pushed, the
+handler still exits 0 but prints `ARCHIVE_SYNC_INCOMPLETE: <JSON>`
+(`{"committed", "pushed", "warnings"}`) and ends with "Done (with problems)"
+rather than "archived successfully". Surface the warnings to the user; once the
+cause is fixed, `/llm-dev:archive-sync` (container) or `git push` pushes the
+durable local commit.
 
 ### Ending from a linked worktree
 
@@ -235,7 +255,7 @@ layouts (`.bare/`) are unaffected.
 
 - `conversation-number` — The session number (from `/init-session`)
 - `title` — Brief title, 3-7 words (e.g., "Plugin Development and Testing")
-- `--stream <slug>` — Override stream slug for this session. By default, end-session looks up which stream (if any) is claimed by this session's ID in `.archive/streams/<slug>.json`; pass `--stream` only to force a specific slug or override.
+- `--stream <slug>` — Override stream slug for this session. By default, end-session takes the stream from this session's manifest (the in-progress manifest naming a stream is the claim); pass `--stream` only to force a specific slug or override.
 - `--topics "t1, t2"` — Optional comma-separated topics (auto-generated if omitted)
 - `--no-sanitize` — Disable automatic PII redaction. By default `/end-session` redacts home paths, participant names, home-path-evidenced standalone usernames in transcript text, and personal emails; pass this to restore the interactive commit/sanitize/abort prompt (or, non-interactively, the `PII_REVIEW_NEEDED` abort). (`--sanitize` is still accepted but redundant.)
 - `--no-push` — Skip pushing the archive commit. By default the handler pushes the current branch to its remote (best-effort; a missing upstream just warns).
@@ -263,8 +283,11 @@ Verify the output:
 - The session manifest at `.archive/sessions/<dir>/manifest.json` finalized
   (`status: complete`)
 - The derived `.archive/transcripts/_index.md` regenerated with the entry
+  (on disk only; it is not committed)
 - CHANGELOG has new entry at top
-- The bundle (transcript + manifest + per-stream JSON + index + CHANGELOG +
+- The bundle (transcript + manifest + per-stream JSON + CHANGELOG +
   session-notes + session-handoff) included in the same commit
+- "Archive synced" / "archived successfully" — not "NOT pushed" or
+  `ARCHIVE_SYNC_INCOMPLETE`
 
 If the auto-generated outcomes need refinement, edit the transcript JSON directly.

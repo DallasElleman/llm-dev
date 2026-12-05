@@ -278,11 +278,23 @@ def _derive_next_action_preview(handoff_path_str: str | None,
     return (first[:120] + "…") if len(first) > 120 else first
 
 
-def _stream_selection_needed_json(visible: list) -> str:
+def _claim_fields(held: dict, slug: str) -> dict:
+    """Discovery/--list-streams claim fields, derived from the in-progress
+    manifest that names the stream (`held` = _streams.claims())."""
+    holder = held.get(slug)
+    return {
+        "claimed": holder is not None,
+        "claim_session": holder.get("session_id") if holder else None,
+        "since": holder.get("started_at") if holder else None,
+    }
+
+
+def _stream_selection_needed_json(visible: list, held: dict | None = None) -> str:
     import json as _json
+    held = held or {}
     return "STREAM_SELECTION_NEEDED: " + _json.dumps({
         "streams": [{"slug": s.slug, "name": s.name, "status": s.status,
-                     "claimed": s.claim is not None} for s in visible],
+                     "claimed": s.slug in held} for s in visible],
         "instruction": (
             "Use --list-streams to get full registry as JSON, present options to "
             "user, then re-invoke with --stream <slug> or --no-stream"
@@ -290,17 +302,18 @@ def _stream_selection_needed_json(visible: list) -> str:
     })
 
 
-def _stream_discovery_json(visible: list, project_root: Path) -> str:
+def _stream_discovery_json(visible: list, project_root: Path,
+                           held: dict | None = None) -> str:
     import json as _json
+    if held is None:
+        held = _streams.claims(project_root)
     return "STREAM_SELECTION_NEEDED: " + _json.dumps({
         "streams": [
             {
                 "slug": s.slug,
                 "name": s.name,
                 "status": s.status,
-                "claimed": s.claim is not None,
-                "claim_session": s.claim,
-                "since": s.since,
+                **_claim_fields(held, s.slug),
                 "last_handoff": s.last_handoff,
                 "next_action": _derive_next_action_preview(s.last_handoff, project_root),
             }
@@ -330,10 +343,11 @@ def pick_stream_interactively(archive_dir: Path) -> str | None:
     streams = _streams.list_streams(archive_dir)
     active = [s for s in streams if s.status == "active"]
     visible = [s for s in streams if s.status != "archived"]
+    held = _streams.claims(archive_dir)
 
     # Guard: non-interactive context — cannot call input()
     if not sys.stdin.isatty():
-        print(_stream_selection_needed_json(visible))
+        print(_stream_selection_needed_json(visible, held))
         return None
 
     print("\nStreams in this project:")
@@ -343,7 +357,8 @@ def pick_stream_interactively(archive_dir: Path) -> str | None:
 
     for i, s in enumerate(visible, start=1):
         marker = " (default)" if default_idx == i else ""
-        claim_disp = "unclaimed" if s.claim is None else f"CLAIMED by {s.claim[:8]}…"
+        holder = (held.get(s.slug) or {}).get("session_id")
+        claim_disp = "unclaimed" if holder is None else f"CLAIMED by {holder[:8]}…"
         preview = _derive_next_action_preview(s.last_handoff, archive_dir)
         print(f"  {i}. {s.slug:20s} {s.status:8s} {claim_disp}")
         print(f"     → {preview}{marker}")
@@ -354,7 +369,7 @@ def pick_stream_interactively(archive_dir: Path) -> str | None:
         raw = input(prompt).strip()
     except EOFError:
         # EOF on a TTY is unusual but guard it: never auto-claim or recurse.
-        print(_stream_selection_needed_json(visible))
+        print(_stream_selection_needed_json(visible, held))
         return None
 
     if raw == "" and default_idx is not None:
@@ -409,26 +424,53 @@ def rename_notes_for_claim(notes_path: Path | None, slug: str) -> Path | None:
 
 def attempt_claim(archive_dir: Path, slug: str, session_id: str, now_iso: str,
                   force: bool) -> bool:
-    """Try to claim `slug`. If already claimed by another session, surface
-    evidence and prompt the user to confirm reclaim. Returns True on
-    successful claim, False if the user declined or the claim couldn't be
-    made."""
-    result = _streams.claim(archive_dir, slug=slug, session_id=session_id,
-                            now_iso=now_iso, force=force)
+    """Contention check for claiming `slug`. A stream is claimed iff an
+    in-progress manifest names it, so a successful claim writes nothing here:
+    the caller's in-progress manifest naming `slug` IS the claim. If another
+    session holds it, surface evidence and prompt to confirm a reclaim (which
+    marks the holder's manifest superseded). Returns True when the caller may
+    claim, False if the user declined or the claim couldn't be made."""
+    try:
+        result = _streams.claim(archive_dir, slug=slug, session_id=session_id,
+                                now_iso=now_iso, force=force)
+    except _streams.StreamError as e:
+        print(f"\nError: {e}", file=sys.stderr)
+        return False
     if result.claimed:
         return True
 
     # Contention path
-    stream = _streams.read_stream(archive_dir, slug)
-    holder = result.previous_holder or "unknown"
+    holder_m = _streams.claim_holder(archive_dir, slug, exclude_session=session_id) or {
+        "session_id": result.previous_holder}
+    if not _report_contention(archive_dir, slug, holder_m):
+        return False
+    try:
+        ans = input("Reclaim? [y/N]: ").strip().lower()
+    except EOFError:
+        ans = "n"
+    if ans != "y":
+        return False
+    result = _streams.claim(archive_dir, slug=slug, session_id=session_id,
+                            now_iso=now_iso, force=True)
+    return result.claimed
+
+
+def _report_contention(archive_dir: Path, slug: str, holder_m: dict) -> bool:
+    """Print the contention warning for `slug` held by `holder_m` (a manifest).
+    Non-interactive: also emit STREAM_RECLAIM_NEEDED and return False (cannot
+    prompt). Returns True when the caller may prompt for a reclaim."""
+    holder = holder_m.get("session_id") or "unknown"
     title = _lookup_session_title(holder)
-    notes_path = _lookup_notes_file_for_holder(archive_dir, slug, holder)
+    notes_rel = (holder_m.get("files") or {}).get("notes")
+    notes_path = (archive_dir / notes_rel) if notes_rel else None
+    if notes_path is None or not notes_path.exists():
+        notes_path = _lookup_notes_file_for_holder(archive_dir, slug, holder)
 
     print()
     print(f"WARNING: Stream `{slug}` is claimed by:")
     print(f"    Session ID:  {holder}")
     print(f"    Title:       {title or '(no /rename event found)'}")
-    print(f"    Claimed at:  {stream.since}")
+    print(f"    Claimed at:  {holder_m.get('started_at') or 'unknown'}")
     if notes_path:
         print(f"    Notes:       {notes_path}")
         try:
@@ -458,36 +500,42 @@ def attempt_claim(archive_dir: Path, slug: str, session_id: str, now_iso: str,
             ),
         }))
         return False
+    return True
 
-    try:
-        ans = input("Reclaim? [y/N]: ").strip().lower()
-    except EOFError:
-        ans = "n"
-    if ans != "y":
-        return False
-    result = _streams.claim(archive_dir, slug=slug, session_id=session_id,
-                            now_iso=now_iso, force=True)
-    return result.claimed
+
+def unrename_notes_for_claim(notes_path: Path | None, slug: str) -> Path | None:
+    """Inverse of rename_notes_for_claim, for an init that backs off its
+    claim: `...-NNN-<slug>-session-notes.md` → `...-NNN-session-notes.md`."""
+    if notes_path is None:
+        return None
+    suffix = f"-{slug}-session-notes.md"
+    if not notes_path.name.endswith(suffix):
+        return notes_path
+    flat = notes_path.parent / (notes_path.name[:-len(suffix)] + "-session-notes.md")
+    if notes_path.exists() and not flat.exists():
+        notes_path.rename(flat)
+        return flat
+    return notes_path
 
 
 def cross_stream_claim_error(archive_dir: Path, session_id: str,
                              target_slug: str, explicit: bool) -> str | None:
     """Issue #108 tripwire: a genuinely fresh conversation cannot already hold
-    a stream claim. Returns an error message when `session_id` holds the claim
-    on a stream other than `target_slug`, else None. Re-claiming the same slug
-    is not this function's business — that stays with attempt_claim's
-    reclaim flow."""
-    for s in _streams.list_streams(archive_dir):
-        if s.claim == session_id and s.slug != target_slug:
+    a stream claim. Returns an error message when `session_id`'s in-progress
+    manifest names a stream other than `target_slug`, else None. Re-claiming
+    the same slug is not this function's business — that stays with
+    attempt_claim's reclaim flow."""
+    for held in _streams.streams_held_by(archive_dir, session_id):
+        if held != target_slug:
             if explicit:
                 return (
-                    f"this conversation already claims `{s.slug}`; release it "
+                    f"this conversation already claims `{held}`; release it "
                     f"first (or end that session) before claiming "
                     f"`{target_slug}`."
                 )
             return (
                 f"id {session_id} already holds the claim on stream "
-                f"`{s.slug}` — a genuinely fresh conversation cannot already "
+                f"`{held}` — a genuinely fresh conversation cannot already "
                 f"hold a claim, so this init has probably resolved another "
                 f"conversation's id. Re-run with --session-id <your "
                 f"full conversation UUID> (for Claude background jobs, "
@@ -596,15 +644,14 @@ def main():
         ensure_main_stream(archive_dir, today=today)
         visible = [s for s in _streams.list_streams(archive_dir)
                    if s.status != "archived"]
+        held = _streams.claims(archive_dir)
         print(_json.dumps({
             "streams": [
                 {
                     "slug": s.slug,
                     "name": s.name,
                     "status": s.status,
-                    "claimed": s.claim is not None,
-                    "claim_session": s.claim,
-                    "since": s.since,
+                    **_claim_fields(held, s.slug),
                     "last_handoff": s.last_handoff,
                 }
                 for s in visible
@@ -621,7 +668,8 @@ def main():
         ensure_main_stream(archive_dir, today=today)
         visible = [s for s in _streams.list_streams(archive_dir)
                    if s.status != "archived"]
-        print(_stream_discovery_json(visible, archive_dir))
+        print(_stream_discovery_json(visible, archive_dir,
+                                     _streams.claims(archive_dir)))
         return 0
 
     # Friendly NNN hint = max(existing manifest numbers) + 1.
@@ -835,10 +883,6 @@ def main():
 
     if selected_slug:
         notes_path = rename_notes_for_claim(notes_path, selected_slug)
-        print(f"Claimed stream: {selected_slug}")
-    else:
-        print("Starting session with no stream. Run /llm-dev:stream join <slug> "
-              "to attach later.")
 
     # Compute the manifest-relative notes path (relative to archive_dir).
     notes_rel = None
@@ -848,14 +892,45 @@ def main():
         except ValueError:
             notes_rel = f"session-notes/{notes_path.name}"
 
-    # Write the in-progress session manifest (source of truth).
-    write_inprogress_manifest(
-        archive_dir, session_id=session_id, number=new_num, title=None,
-        stream=selected_slug, model=args.model, contributor=username,
-        started_at=started_at, date=today, notes_rel=notes_rel,
-    )
+    # Write the in-progress session manifest (source of truth). When it names
+    # a stream, the manifest IS the claim — nothing tracked is written, so a
+    # live session never dirties a tracked file (0.28.0, #81/#123).
+    manifest_kwargs = dict(session_id=session_id, number=new_num, title=None,
+                           model=args.model, contributor=username,
+                           started_at=started_at, date=today)
+    write_inprogress_manifest(archive_dir, stream=selected_slug,
+                              notes_rel=notes_rel, **manifest_kwargs)
 
-    # Regenerate the derived index from manifests + streams.
+    if selected_slug:
+        if args.force_stream:
+            # A forced reclaim also supersedes any claimant that raced in
+            # between the pre-check and this manifest write.
+            _streams.supersede(archive_dir, selected_slug, by_session_id=session_id,
+                               now_iso=datetime.now().strftime("%Y-%m-%dT%H:%MZ"))
+        else:
+            # Init race: two sessions passed the contention pre-check at once.
+            # The earlier starter keeps the stream; this one backs off (stays
+            # free) with the reclaim prompt rather than double-claiming.
+            earlier = _streams.earlier_claimant(archive_dir, selected_slug, session_id)
+            if earlier is not None:
+                notes_path = unrename_notes_for_claim(notes_path, selected_slug)
+                notes_rel = (f"session-notes/{notes_path.name}"
+                             if notes_path is not None else None)
+                write_inprogress_manifest(archive_dir, stream=None,
+                                          notes_rel=notes_rel, **manifest_kwargs)
+                _report_contention(archive_dir, selected_slug, earlier)
+                _index_gen.write_index(archive_dir)
+                print(f"\nAborted: stream `{selected_slug}` was claimed concurrently "
+                      f"by {earlier.get('session_id')}.")
+                return 1
+
+    if selected_slug:
+        print(f"Claimed stream: {selected_slug}")
+    else:
+        print("Starting session with no stream. Run /llm-dev:stream join <slug> "
+              "to attach later.")
+
+    # Regenerate the derived index from manifests + streams (git-ignored).
     _index_gen.write_index(archive_dir)
 
     print()

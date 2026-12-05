@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -185,9 +186,11 @@ def _migrate_streams(archive_dir: Path, todos_path: Path,
     for s in reg.streams:
         if _streams.read_stream(archive_dir, s.slug) is not None:
             continue
+        # Claims are not carried over: since 0.28.0 a claim is derived from
+        # in-progress session manifests, never stored in the stream file.
         _streams.write_stream(archive_dir, _streams.Stream(
-            slug=s.slug, name=s.name, status=s.status, claim=s.claim,
-            since=s.since, last_touched=s.last_touched,
+            slug=s.slug, name=s.name, status=s.status,
+            last_touched=s.last_touched,
             last_handoff=s.last_handoff, branch=None, worktree=None))
     # Remove the `## Streams` block (idempotent: only if present).
     if _STREAMS_BLOCK_RE.search(text):
@@ -198,6 +201,27 @@ def _migrate_streams(archive_dir: Path, todos_path: Path,
         import os
         os.replace(tmp, todos_path)
     return count
+
+
+def _migrate_028(archive_dir: Path, report: dict, dry_run: bool) -> None:
+    """0.28.0: strip stored stream claims (claims now derive from in-progress
+    manifests) and stop tracking the derived `_index.md` (`git rm --cached`
+    + `.archive/.gitignore`, both STAGED for the user / next end-session to
+    commit; the index file stays on disk)."""
+    stale = [s.slug for s in _streams.list_streams(archive_dir)
+             if _streams.has_legacy_claim_fields(archive_dir, s.slug)]
+    report["claims_stripped"] = len(stale)
+    if not dry_run and stale:
+        _streams.strip_legacy_claims(archive_dir)
+    try:
+        import _archive
+        if dry_run:
+            report["index_untracked"] = _archive.index_is_tracked(archive_dir)
+        else:
+            report["index_untracked"] = _archive.untrack_index(archive_dir)
+            _archive.ensure_archive_gitignore(archive_dir)
+    except (OSError, subprocess.CalledProcessError) as e:
+        report["warnings"].append(f"could not untrack _index.md: {e}")
 
 
 def migrate(archive_dir: Path, todos_path: Path | None, *,
@@ -212,10 +236,18 @@ def migrate(archive_dir: Path, todos_path: Path | None, *,
     transcripts_dir = archive_dir / "transcripts"
     index_path = transcripts_dir / "_index.md"
     report: dict = {"dry_run": dry_run, "manifests": 0,
-                    "manifests_written": 0, "streams": 0, "warnings": []}
+                    "manifests_written": 0, "streams": 0,
+                    "claims_stripped": 0, "index_untracked": False,
+                    "warnings": []}
+
+    # 0.28.0 steps run whether or not a legacy index exists (a fresh clone of
+    # a migrated archive has no `_index.md` — it is no longer committed).
+    _migrate_028(archive_dir, report, dry_run)
 
     if not index_path.exists():
         report["warnings"].append(f"no index at {index_path}")
+        if not dry_run:
+            _index_gen.write_index(archive_dir)
         return report
 
     # Known stream slugs up front, so hyphenated slugs (e.g. unified-git-state)
@@ -227,11 +259,19 @@ def migrate(archive_dir: Path, todos_path: Path | None, *,
     entries = [m.groupdict() for m in _ENTRY_RE.finditer(text)]
     report["manifests"] = len(entries)
 
+    # Sessions already represented by ANY manifest (including natively created
+    # `<date>-<uuid>` dirs, whose names differ from the migrator's dirname)
+    # must not be re-created: key idempotency on the session number.
+    existing_numbers = {m.get("number") for m in _manifest.iter_manifests(archive_dir)
+                        if m.get("number") is not None}
+
     for entry in entries:
         manifest = _entry_to_manifest(entry, transcripts_dir, archive_dir, known_slugs)
         if manifest is None:
             report["warnings"].append(f"skipped entry: {entry.get('title')}")
             continue
+        if manifest.get("number") in existing_numbers:
+            continue  # idempotent: this session already has a manifest
         dirname = _manifest.manifest_dirname(
             None, manifest["started_at"], manifest["conversation_id"])
         target = archive_dir / "sessions" / dirname / "manifest.json"
