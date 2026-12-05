@@ -15,7 +15,6 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -24,42 +23,18 @@ import _plugin
 import _state_check
 
 
-def _project_name(root: Path) -> str:
-    """Human project name for template placeholders: the container dir
-    (container layout), the main checkout (linked worktree), else the root."""
-    for probe in (_archive.container_root, _archive.main_worktree):
-        try:
-            found = probe(root)
-        except Exception:
-            found = None
-        if found is not None:
-            return Path(found).name
-    return root.name
-
-
-def _render(template: Path, name: str) -> str:
-    text = template.read_text(encoding="utf-8")
-    for key, value in {
-        "{{PROJECT_NAME}}": name,
-        "{{WORKSPACE_NAME}}": name,
-        "{{TODAY_YYYY_MM_DD}}": datetime.now().strftime("%Y-%m-%d"),
-    }.items():
-        text = text.replace(key, value)
-    return text
-
-
 def scaffold(root: Path, archive_dir: Path | None, template_dir: Path,
              dry_run: bool) -> dict:
     """Create the living docs (and the superseded archive) if absent. Never
     overwrites. Returns {created, existing, skipped}."""
-    name = _project_name(root)
+    name = _state_check.project_name(root)
     targets = [
         (root / _state_check.STATE_FILE, template_dir / _state_check.STATE_FILE),
         (root / _state_check.DECISIONS_FILE, template_dir / _state_check.DECISIONS_FILE),
     ]
     skipped = []
     if archive_dir is not None:
-        targets.append((archive_dir / _state_check.SUPERSEDED_REL,
+        targets.append((_state_check.superseded_path(archive_dir),
                         template_dir / ".archive" / _state_check.SUPERSEDED_REL))
     else:
         skipped.append(f".archive/{_state_check.SUPERSEDED_REL} (no .archive/ found)")
@@ -73,7 +48,7 @@ def scaffold(root: Path, archive_dir: Path | None, template_dir: Path,
             continue
         if not dry_run:
             dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_text(_render(src, name), encoding="utf-8")
+            dest.write_text(_state_check.render_template(src, name), encoding="utf-8")
         created.append(str(dest))
     return {"created": created, "existing": existing, "skipped": skipped}
 

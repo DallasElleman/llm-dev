@@ -7,8 +7,8 @@ conversation UUID; this does not install slash commands in Codex.
 ## Overview
 
 **llm-dev** provides:
-- **Slash Commands**: `/init-session`, `/end-session`, `/stream`, `/init-project`, `/init-workspace`, `/migrate-state`, `/update-agents-md`, `/research-sweep`
-- **Skills**: `/cycle` — a structured 6-phase development loop (Review/Reflect, Brainstorm, Research, Plan, Execute, Verify)
+- **Slash Commands**: `/init-session`, `/end-session`, `/stream`, `/init-project`, `/init-workspace`, `/migrate-state`, `/ledger`, `/update-agents-md`, `/research-sweep`
+- **Skills**: `/cycle` — a structured 6-phase development loop (Review/Reflect, Brainstorm, Research, Plan, Execute, Verify); `living-docs` — model-invoked upkeep of `CURRENT-STATE.md` / `CURRENT-DECISIONS.md` via the `/ledger` handler
 - **Project Templates**: Standardized scaffolding for new projects
 - **Workspace Templates**: Multi-project workspace structure
 - **Session Tracking**: Optional conversation archival, in-flight notes, and forward-looking handoffs for institutional memory and seamless cross-session continuity
@@ -67,7 +67,7 @@ Add to `.claude/settings.json`:
 
 ## Requirements
 
-- **Python 3.12+**: Required for command handlers (`init-session`, `end-session`, `stream`, `init-project`, `init-workspace`, `research-sweep`)
+- **Python 3.12+**: Required for command handlers (`init-session`, `end-session`, `stream`, `init-project`, `init-workspace`, `migrate-state`, `ledger`, `research-sweep`)
 - Works natively on **Windows**, **macOS**, and **Linux**
 - No pip dependencies — standard library only
 - Commands invoke `python3`. On Windows, if `python3` is not recognized, either add it to your PATH or create an alias (e.g., `doskey python3=python $*` in CMD, or `Set-Alias python3 python` in PowerShell)
@@ -205,6 +205,18 @@ Opt-in move from the legacy `CURRENT-TODOs.md` ledger to `CURRENT-STATE.md` + `C
 /llm-dev:migrate-state [--scaffold] [--check] [--dry-run] [--project-path PATH]
 ```
 
+### /ledger
+
+Mechanical upkeep of a migrated project's living docs: record, supersede or retire a decision, and add, finish or edit a task. The handler numbers entries (`D-<n>`, next after the highest), moves superseded/retired entries verbatim to `.archive/decisions-superseded.md` with a marker and date, deletes finished tasks (never ticks), and runs the `/end-session` state check on the result first — a change that would introduce an offence (ticked box, `DONE` heading, file or entry over budget) is refused and nothing is written.
+
+```
+/llm-dev:ledger decide "<decision>" --why "<reason>" --link "<link>" [--date YYYY-MM-DD]
+/llm-dev:ledger supersede D-7 --by D-14
+/llm-dev:ledger retire D-3 --enforced-by "<test, rule or CLAUDE.md line>"
+/llm-dev:ledger task add|done|edit "<text or match>" [--text "<new>"] [--section pending|parked]
+# every verb: [--dry-run] [--project-path PATH]
+```
+
 ### /update-agents-md
 
 Maintain the project's `AGENTS.md` / `CLAUDE.md` — the file injected into every
@@ -286,6 +298,10 @@ Each phase produces a markdown file in an iteration directory (`iteration-N/`). 
 
 See [skills/cycle/SKILL.md](skills/cycle/SKILL.md) for full phase details, and [skills/cycle/cycle-vs-superpowers.md](skills/cycle/cycle-vs-superpowers.md) for how `/cycle` compares to the related superpowers skills (brainstorming, writing-plans, executing-plans, verification-before-completion).
 
+### living-docs
+
+Model-invoked (only its description is loaded until it's needed): when an agent records, supersedes or retires a decision, or adds, finishes or changes a task, the skill supplies the rules (delete never tick, State is a snapshot, shipped work goes to the CHANGELOG/handoff, admit a decision only if a new agent would plausibly do the opposite) and drives the [`/ledger`](#ledger) handler verbs. `/end-session`'s state check stays the safety net. See [skills/living-docs/SKILL.md](skills/living-docs/SKILL.md).
+
 ## Session Tracking
 
 Session tracking is **optional** and **command-driven**:
@@ -318,6 +334,8 @@ Documents are grouped by who reads them and when. Anything loaded every session 
 
 `/end-session` enforces this on migrated projects (`CURRENT-STATE.md` present at the working-tree root): it fails, writing nothing, on ticked checkboxes outside code fences, headings with uppercase `DONE`/`COMPLETE`/`COMPLETED`, a file over its word budget (default 1000 for state, 600 for decisions), or a decision entry over 80 words. Budgets are configurable in `.llm-dev/config.json` (`{"version": 1, "state_check": {"state_words": …, "decisions_words": …, "decision_entry_words": …}}`). Offences present when the session started are marked as such; `--skip-state-check "<reason>"` is the escape hatch, recorded in the manifest and handoff and surfaced at the next `/init-session`. Projects still on `CURRENT-TODOs.md` get a one-line nudge toward `/llm-dev:migrate-state`, never a failure. New projects and workspaces get both files from the templates.
 
+Day-to-day changes to decision entries and tasks go through [`/llm-dev:ledger`](#ledger) (driven by the `living-docs` skill), which applies the same check before it writes and refuses a change that would introduce an offence.
+
 ## Multi-Stream Session Tracking
 
 Streams let multiple parallel workstreams (features, bugfixes, experiments) live in the same project without interfering with each other's handoffs and transcripts.
@@ -343,6 +361,49 @@ new → active (unclaimed) → claimed → active (unclaimed) → ... → archiv
 | website | Public-facing website | active | unclaimed | — | 2026-05-01 | `.archive/session-handoff/...` |
 
 Use `/llm-dev:stream list` to inspect the registry and `/llm-dev:stream new <slug>` to add streams.
+
+## Terminology
+
+llm-dev sits on top of two other systems that use some of the same words for different things.
+Each layer adds its own vocabulary:
+
+| Layer | Vocabulary | Role |
+|---|---|---|
+| **llm-dev** | streams, sessions, cycles, handoffs, notes, manifests, archive | work and memory |
+| **Claude Code** (or another harness) | conversations, messages, rewind branches, `.jsonl` transcripts | conversation |
+| **Git / GitHub** | repos, branches, commits, merges, forks, remotes | code state |
+
+The layers are linked by bookkeeping, not hard links. An llm-dev session records the
+conversation it wraps, and each message records the git branch it ran on. But rewinding a
+conversation does not rewind git, and a stream is not a git branch.
+
+**Words that mean different things in each layer:**
+
+| Word | Git / GitHub | Claude Code | llm-dev |
+|---|---|---|---|
+| **branch** | a named ref to a line of commits | an alternate path in the conversation tree, created by rewinding or editing a message | no native use |
+| **fork** | a copy of the repo under another account | informally, the split a rewind creates | no native use |
+| **session** | no native use | one conversation (`<sessionId>.jsonl`) | a numbered `init-session` → `end-session` unit with a manifest, notes, handoff and transcript |
+| **stream** | closest is a long-lived branch | no native use | a named line of work spanning many sessions |
+| **live / dead** | reachable vs. orphaned commits (orphans are garbage-collected) | the active path vs. abandoned rewind paths (kept in the `.jsonl`) | in-progress vs. superseded session |
+| **current tip** | `HEAD` | the latest leaf message | the in-progress session manifest |
+
+**How they relate:**
+
+- **Conversation ↔ llm-dev session:** usually 1:1. One conversation can be ended as several
+  sessions, and a session can cover just one rewind path of a conversation.
+- **Stream ↔ session:** 1:many over time. A free session has no stream.
+- **Stream ↔ git branch:** no fixed link. A stream's work can touch several git branches, and a
+  git branch can receive work from several streams.
+- **Durability is opposite:** git discards orphaned commits, while Claude Code keeps abandoned
+  rewind paths in the transcript. A commit made on an abandoned rewind path stays in git.
+- **A cycle** (`/llm-dev:cycle`) is a process. It is neither a session (the unit of work) nor a
+  stream (the line of work).
+
+**To stay unambiguous:** say "git branch" or "chat branch", never a bare "branch". Say
+"Claude Code conversation" for the `.jsonl` and "llm-dev session" for the numbered unit. Use
+"stream" only for llm-dev. After rewinding a conversation that committed, revert or keep the
+commit deliberately.
 
 ## Template Placeholders
 
@@ -375,6 +436,7 @@ llm-dev/
 │   ├── init-project.md
 │   ├── init-session.md
 │   ├── init-workspace.md
+│   ├── ledger.md
 │   ├── migrate-state.md
 │   ├── research-sweep.md
 │   ├── stream.md
@@ -387,16 +449,19 @@ llm-dev/
 │       ├── init-project.py
 │       ├── init-session.py
 │       ├── init-workspace.py
+│       ├── ledger.py
 │       ├── migrate-state.py
 │       ├── research-sweep.py
 │       └── stream.py
 ├── hooks/                    # Hook configuration
 │   └── hooks.json
 ├── skills/                   # Skill definitions
-│   └── cycle/
-│       ├── SKILL.md
-│       └── references/
-│           └── phase-details.md
+│   ├── cycle/
+│   │   ├── SKILL.md
+│   │   └── references/
+│   │       └── phase-details.md
+│   └── living-docs/
+│       └── SKILL.md
 └── README.md
 ```
 

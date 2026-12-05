@@ -84,6 +84,11 @@ next session, then archive this conversation as a JSON transcript.
 >   - **Supersede or retire**: move an entry that is superseded (`superseded
 >     by D-NN`) or now enforced by code/tests/CLAUDE.md (`retired: enforced by
 >     <X>`) to `.archive/decisions-superseded.md`, with the date.
+> - **Use the ledger verbs** for entries and tasks (the `llm-dev:living-docs`
+>   skill; handler `commands/handlers/ledger.py`): `decide`, `supersede`,
+>   `retire`, `task add`, `task done`, `task edit`. They number, move and
+>   delete exactly, and refuse a change that would fail the State Check.
+>   Rewrite State prose by hand.
 > - **What shipped goes to the CHANGELOG and the handoff — never the living
 >   docs.** They hold what is *current*; history lives in the archive and git.
 >   If you trimmed or moved content to get under budget, say so in the handoff.

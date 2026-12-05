@@ -85,6 +85,11 @@ in exactly one destination, so nothing is silently lost.
    (`decisions-superseded.md`, `todos-history-*.md`) in the archive — in a
    container project, `/llm-dev:archive-sync`.
 
+After migration, keep the docs up to date with `/llm-dev:ledger` (the
+`llm-dev:living-docs` skill): `decide`, `supersede`, `retire`, and `task
+add|done|edit` change entries and tasks mechanically and refuse changes that
+would fail the check.
+
 Per-project budgets live in optional `.llm-dev/config.json` at the
 working-tree root:
 `{"version": 1, "state_check": {"state_words": 1000, "decisions_words": 600,
