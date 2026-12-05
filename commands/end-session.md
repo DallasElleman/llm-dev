@@ -39,12 +39,17 @@ next session, then archive this conversation as a JSON transcript.
    Follow the **Handoff Nudge** section below.
 5. **Run the transcript handler** to archive everything:
    ```bash
-   python3 <llm-dev-plugin-root>/commands/handlers/end-session.py <number> "<title>" --session-id <your-conversation-uuid> [--topics "topic1, topic2"] [--no-sanitize] [--no-push] [--force] [--allow-empty] [--no-handoff] [--notes-file PATH] [--handoff-file PATH] [--skip-state-check "<reason>"] [--project-path PATH] [--dry-run]
+   python3 ${CLAUDE_PLUGIN_ROOT}/commands/handlers/end-session.py <number> "<title>" --session-id <your-conversation-uuid> [--topics "topic1, topic2"] [--no-sanitize] [--no-push] [--force] [--allow-empty] [--no-handoff] [--notes-file PATH] [--handoff-file PATH] [--skip-state-check "<reason>"] [--project-path PATH] [--dry-run]
    ```
 
-   `<llm-dev-plugin-root>` is `$GROK_PLUGIN_ROOT` or `$CLAUDE_PLUGIN_ROOT` if
-   set; otherwise the plugin directory shown in this command's listing. Do
-   not expand an empty env var.
+   `${CLAUDE_PLUGIN_ROOT}` is the llm-dev plugin's install directory; Claude
+   Code and Grok substitute its absolute path before you read this file. If a
+   handler path in this file still begins with a literal `${`, your harness
+   did not substitute it (e.g. Codex): use `$GROK_PLUGIN_ROOT` or
+   `$CLAUDE_PLUGIN_ROOT` if set and non-empty in your shell, otherwise the
+   directory above this file's `commands/` directory (for a Codex migrated
+   skill, three levels above its `SKILL.md`). Never expand an empty variable
+   or pick a plugin-cache version by hand.
 
    **Always pass `--session-id <your conversation UUID>`** (on foreground
    Claude Code: the full UUID in your scratchpad directory path; for a
@@ -336,7 +341,7 @@ layouts (`.bare/`) are unaffected.
 ## Example
 
 ```bash
-python3 <llm-dev-plugin-root>/commands/handlers/end-session.py 10 "Session Handoff Feature" --session-id 2e253377-e4e8-4887-99a5-4cb67c3d0b63 --topics "session-handoff, end-session, plugin"
+python3 ${CLAUDE_PLUGIN_ROOT}/commands/handlers/end-session.py 10 "Session Handoff Feature" --session-id 2e253377-e4e8-4887-99a5-4cb67c3d0b63 --topics "session-handoff, end-session, plugin"
 ```
 
 ## After Running

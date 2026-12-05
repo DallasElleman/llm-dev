@@ -18,12 +18,17 @@ Run with **no** `--mode` flag. The handler does **not** act: it computes the
 calibration facts and prints `AUDIT_SCOPE_NEEDED: <JSON>`, then exits.
 
 ```bash
-python3 <llm-dev-plugin-root>/commands/handlers/update-agents-md.py $ARGUMENTS
+python3 ${CLAUDE_PLUGIN_ROOT}/commands/handlers/update-agents-md.py $ARGUMENTS
 ```
 
-`<llm-dev-plugin-root>` is `$GROK_PLUGIN_ROOT` or `$CLAUDE_PLUGIN_ROOT` if
-set; otherwise the plugin directory shown in this command's listing. Do not
-expand an empty env var.
+`${CLAUDE_PLUGIN_ROOT}` is the llm-dev plugin's install directory; Claude Code
+and Grok substitute its absolute path before you read this file. If a handler
+path in this file still begins with a literal `${`, your harness did not
+substitute it (e.g. Codex): use `$GROK_PLUGIN_ROOT` or `$CLAUDE_PLUGIN_ROOT`
+if set and non-empty in your shell, otherwise the directory above this file's
+`commands/` directory (for a Codex migrated skill, three levels above its
+`SKILL.md`). Never expand an empty variable or pick a plugin-cache version by
+hand.
 
 The JSON carries the facts that make the scope choice meaningful:
 `last_edited` date and `days_stale`, total lines/chars, an
@@ -74,18 +79,18 @@ Map the answer to a single re-invocation:
 
 ```bash
 # Refresh
-python3 <llm-dev-plugin-root>/commands/handlers/update-agents-md.py --mode refresh
+python3 ${CLAUDE_PLUGIN_ROOT}/commands/handlers/update-agents-md.py --mode refresh
 # ... make the edits directly with Edit, then re-date:
-python3 <llm-dev-plugin-root>/commands/handlers/update-agents-md.py --mode refresh --restamp
+python3 ${CLAUDE_PLUGIN_ROOT}/commands/handlers/update-agents-md.py --mode refresh --restamp
 
 # Verify references
-python3 <llm-dev-plugin-root>/commands/handlers/update-agents-md.py --mode verify-refs
+python3 ${CLAUDE_PLUGIN_ROOT}/commands/handlers/update-agents-md.py --mode verify-refs
 
 # Targeted audit
-python3 <llm-dev-plugin-root>/commands/handlers/update-agents-md.py --mode targeted --sections "Deploy Workflow, Known Risks"
+python3 ${CLAUDE_PLUGIN_ROOT}/commands/handlers/update-agents-md.py --mode targeted --sections "Deploy Workflow, Known Risks"
 
 # Full audit
-python3 <llm-dev-plugin-root>/commands/handlers/update-agents-md.py --mode audit
+python3 ${CLAUDE_PLUGIN_ROOT}/commands/handlers/update-agents-md.py --mode audit
 ```
 
 "Other" free text: an existing section name → `--mode targeted --sections

@@ -14,18 +14,23 @@ tasks in `CURRENT-STATE.md`. The rules for *what* goes in them are in the
 ## Handler
 
 ```bash
-python3 <llm-dev-plugin-root>/commands/handlers/ledger.py decide "<decision>" --why "<reason>" --link "<link>" [--date YYYY-MM-DD]
-python3 <llm-dev-plugin-root>/commands/handlers/ledger.py supersede D-7 --by D-14
-python3 <llm-dev-plugin-root>/commands/handlers/ledger.py retire D-3 --enforced-by "<test, rule or CLAUDE.md line>"
-python3 <llm-dev-plugin-root>/commands/handlers/ledger.py task add "<text>"                   [--section pending|parked]
-python3 <llm-dev-plugin-root>/commands/handlers/ledger.py task done "<match>"                 [--section pending|parked]
-python3 <llm-dev-plugin-root>/commands/handlers/ledger.py task edit "<match>" --text "<new>"  [--section pending|parked]
+python3 ${CLAUDE_PLUGIN_ROOT}/commands/handlers/ledger.py decide "<decision>" --why "<reason>" --link "<link>" [--date YYYY-MM-DD]
+python3 ${CLAUDE_PLUGIN_ROOT}/commands/handlers/ledger.py supersede D-7 --by D-14
+python3 ${CLAUDE_PLUGIN_ROOT}/commands/handlers/ledger.py retire D-3 --enforced-by "<test, rule or CLAUDE.md line>"
+python3 ${CLAUDE_PLUGIN_ROOT}/commands/handlers/ledger.py task add "<text>"                   [--section pending|parked]
+python3 ${CLAUDE_PLUGIN_ROOT}/commands/handlers/ledger.py task done "<match>"                 [--section pending|parked]
+python3 ${CLAUDE_PLUGIN_ROOT}/commands/handlers/ledger.py task edit "<match>" --text "<new>"  [--section pending|parked]
 # every verb: [--dry-run] [--project-path PATH]
 ```
 
-`<llm-dev-plugin-root>` is `$GROK_PLUGIN_ROOT` or `$CLAUDE_PLUGIN_ROOT` if
-set; otherwise the plugin directory shown in this command's listing. Do not
-expand an empty env var.
+`${CLAUDE_PLUGIN_ROOT}` is the llm-dev plugin's install directory; Claude Code
+and Grok substitute its absolute path before you read this file. If a handler
+path in this file still begins with a literal `${`, your harness did not
+substitute it (e.g. Codex): use `$GROK_PLUGIN_ROOT` or `$CLAUDE_PLUGIN_ROOT`
+if set and non-empty in your shell, otherwise the directory above this file's
+`commands/` directory (for a Codex migrated skill, three levels above its
+`SKILL.md`). Never expand an empty variable or pick a plugin-cache version by
+hand.
 
 - **`decide`** appends `### D-<n> — <date> — <decision>` + `Why: <why> ·
   Link: <link>` with the next number (`max + 1`, zero-padded to 3), replacing

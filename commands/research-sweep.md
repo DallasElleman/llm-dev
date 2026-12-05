@@ -30,9 +30,9 @@ for explicitly at the end, regardless of what was selected in the menu.
    `recommended` flag derived from calibration (see Flags below).
 3. **Fans out one read-only subagent per sub-domain**, each carrying the
    quality contract from
-   `<llm-dev-plugin-root>/commands/references/research-sweep/report-craft.md`
+   `${CLAUDE_PLUGIN_ROOT}/commands/references/research-sweep/report-craft.md`
    and the matching prompt skeleton from
-   `<llm-dev-plugin-root>/commands/references/research-sweep/report-types.md`.
+   `${CLAUDE_PLUGIN_ROOT}/commands/references/research-sweep/report-types.md`.
    The dispatch plan JSON also carries both as absolute paths under
    `reference_paths` — prefer those; they are already resolved for you.
 4. **Verifies adversarially, then synthesizes** one report per the
@@ -45,12 +45,17 @@ calibration facts and prints `RESEARCH_TYPES_NEEDED: <JSON>`, then exits
 without dispatching anything.
 
 ```bash
-python3 <llm-dev-plugin-root>/commands/handlers/research-sweep.py $ARGUMENTS
+python3 ${CLAUDE_PLUGIN_ROOT}/commands/handlers/research-sweep.py $ARGUMENTS
 ```
 
-`<llm-dev-plugin-root>` is `$GROK_PLUGIN_ROOT` or `$CLAUDE_PLUGIN_ROOT` if
-set; otherwise the plugin directory shown in this command's listing. Do not
-expand an empty env var.
+`${CLAUDE_PLUGIN_ROOT}` is the llm-dev plugin's install directory; Claude Code
+and Grok substitute its absolute path before you read this file. If a handler
+path in this file still begins with a literal `${`, your harness did not
+substitute it (e.g. Codex): use `$GROK_PLUGIN_ROOT` or `$CLAUDE_PLUGIN_ROOT`
+if set and non-empty in your shell, otherwise the directory above this file's
+`commands/` directory (for a Codex migrated skill, three levels above its
+`SKILL.md`). Never expand an empty variable or pick a plugin-cache version by
+hand.
 
 **Step 3 — dispatch once** (after the user picks): re-run with the chosen
 types. The handler prints `RESEARCH_SWEEP_PLAN: <JSON>` — the selected
@@ -58,7 +63,7 @@ types' sub-domains and the same calibration facts — and still dispatches
 nothing itself; you do the fan-out.
 
 ```bash
-python3 <llm-dev-plugin-root>/commands/handlers/research-sweep.py --types <slug1,slug2> --depth <depth> [--publish]
+python3 ${CLAUDE_PLUGIN_ROOT}/commands/handlers/research-sweep.py --types <slug1,slug2> --depth <depth> [--publish]
 ```
 
 ## Step 2 — Present With `AskUserQuestion`
@@ -88,7 +93,7 @@ every option visible and still fits the cap. Send all four questions in a
    group.
 3. **Depth** (single-select) — `quick` / `standard` (default) / `deep`, each
    described in the **Depth levels** section of
-   `<llm-dev-plugin-root>/commands/references/research-sweep/report-types.md#depth-levels`.
+   `${CLAUDE_PLUGIN_ROOT}/commands/references/research-sweep/report-types.md#depth-levels`.
 4. **Publish when done?** (single-select) — `No, scratchpad only` (default) /
    `Yes, ask me where when the report is ready`.
 
@@ -114,8 +119,8 @@ agents, grok-4.6"*).
 
 Parse the `RESEARCH_SWEEP_PLAN` JSON. Read the two reference files at the
 absolute paths in its `reference_paths` (equivalently
-`<llm-dev-plugin-root>/commands/references/research-sweep/report-types.md` and
-`<llm-dev-plugin-root>/commands/references/research-sweep/report-craft.md`).
+`${CLAUDE_PLUGIN_ROOT}/commands/references/research-sweep/report-types.md` and
+`${CLAUDE_PLUGIN_ROOT}/commands/references/research-sweep/report-craft.md`).
 Build each agent prompt from the section of report-types.md named by the
 type's `report_types_section`, and give **every** prompt:
 
@@ -210,7 +215,7 @@ and tell the user why.
   `architecture-product`, `onboarding`, `pre-launch-readiness`.
 - `--depth quick|standard|deep` — sweep depth (default: `standard`). See the
   **Depth levels** section of
-  `<llm-dev-plugin-root>/commands/references/research-sweep/report-types.md#depth-levels`.
+  `${CLAUDE_PLUGIN_ROOT}/commands/references/research-sweep/report-types.md#depth-levels`.
 - `--publish` — records that the user opted into publishing the report from
   the menu. The command still asks for explicit confirmation before writing
   the report anywhere durable.

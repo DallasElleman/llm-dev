@@ -41,12 +41,17 @@ claiming and releasing never dirty a tracked file.
 ## Usage
 
 ```bash
-python3 <llm-dev-plugin-root>/commands/handlers/stream.py $ARGUMENTS
+python3 ${CLAUDE_PLUGIN_ROOT}/commands/handlers/stream.py $ARGUMENTS
 ```
 
-`<llm-dev-plugin-root>` is `$GROK_PLUGIN_ROOT` or `$CLAUDE_PLUGIN_ROOT` if
-set; otherwise the plugin directory shown in this command's listing. Do not
-expand an empty env var.
+`${CLAUDE_PLUGIN_ROOT}` is the llm-dev plugin's install directory; Claude Code
+and Grok substitute its absolute path before you read this file. If a handler
+path in this file still begins with a literal `${`, your harness did not
+substitute it (e.g. Codex): use `$GROK_PLUGIN_ROOT` or `$CLAUDE_PLUGIN_ROOT`
+if set and non-empty in your shell, otherwise the directory above this file's
+`commands/` directory (for a Codex migrated skill, three levels above its
+`SKILL.md`). Never expand an empty variable or pick a plugin-cache version by
+hand.
 
 ## Examples
 
