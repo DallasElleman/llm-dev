@@ -7,7 +7,7 @@ conversation UUID; this does not install slash commands in Codex.
 ## Overview
 
 **llm-dev** provides:
-- **Slash Commands**: `/init-session`, `/end-session`, `/stream`, `/init-project`, `/init-workspace`, `/update-agents-md`, `/research-sweep`
+- **Slash Commands**: `/init-session`, `/end-session`, `/stream`, `/init-project`, `/init-workspace`, `/migrate-state`, `/update-agents-md`, `/research-sweep`
 - **Skills**: `/cycle` — a structured 6-phase development loop (Review/Reflect, Brainstorm, Research, Plan, Execute, Verify)
 - **Project Templates**: Standardized scaffolding for new projects
 - **Workspace Templates**: Multi-project workspace structure
@@ -107,6 +107,7 @@ What it does:
 2. Adds a placeholder entry to the transcript index
 3. Creates a dated session-notes file at `.archive/session-notes/YYYYMMDD-NNN-session-notes.md`
 4. Resolves and prints paths to the **prior session's** transcript, notes, and handoff for continuity
+5. Prints the project's living docs (`CURRENT-STATE.md`, `CURRENT-DECISIONS.md`) to read in full, any state-check offences already present, and any state check the prior session skipped (see [Living Docs](#living-docs))
 
 Use the full conversation UUID. For Claude Code background jobs, read `sessionId`
 from `~/.claude/jobs/<job-id>/state.json`; the job directory name is a short ID.
@@ -119,7 +120,7 @@ The handler rejects truncated IDs before creating session state.
 
 The selected stream determines which prior handoff loads as resume context, whether filenames include the stream slug, and whether `/end-session` updates the stream's registry row.
 
-**Picking up the thread** — after running, read prior-session context in this order:
+**Picking up the thread** — first read `CURRENT-STATE.md` and `CURRENT-DECISIONS.md` in full (when printed), then prior-session context in this order:
 1. **Handoff** — high-signal re-entry point (where we left off, what's in flight, first action)
 2. **Notes** — retrospective context from the prior session
 3. **Transcript** — full record; skim or skip unless the handoff references specific exchanges
@@ -133,13 +134,14 @@ Wind the session down — finalize session notes, write a handoff document, and 
 ```
 
 **Flow (Claude performs these in order):**
-1. **Reconcile the project's living state** — update the progress ledger (`CURRENT-TODOs.md` or equivalent), any documentation the session's work invalidated, and the issue tracker (close what finished, comment what advanced, file what was discovered). Scoped to what this session changed, not a documentation audit.
+1. **Reconcile the project's living state** — rewrite the `CURRENT-STATE.md` snapshot, delete finished tasks and add discovered ones, add/supersede/retire decisions in `CURRENT-DECISIONS.md` (on an unmigrated project, the `CURRENT-TODOs.md` ledger); update any documentation the session's work invalidated and the issue tracker (close what finished, comment what advanced, file what was discovered). What shipped goes to the CHANGELOG and handoff, never the living docs. Scoped to what this session changed, not a documentation audit.
 2. **Finalize session notes** — do a final pass on `.archive/session-notes/YYYYMMDD-NNN-*-session-notes.md`, capturing what worked, lessons learned, mistakes made, and assumptions proven wrong. The handler commits notes as-is; update them before running.
 3. **Read the prior handoff** — load the most recent `*-session-handoff.md` from `.archive/session-handoff/` to carry the chain forward.
 4. **Write the new handoff** at `.archive/session-handoff/YYYYMMDD-NNN-session-handoff.md` — forward-looking context for the next session: where we left off, wins, in-flight work, deferred items, locked-in decisions, key references, gotchas, and a first-action pointer.
 5. **Run the handler** to archive everything.
 
 **What the handler does automatically:**
+- **State check first** — on a migrated project, fails before writing anything (`STATE_CHECK_FAILED: <json>`, exit 1, in `--dry-run` too) on ticked checkboxes, `DONE`/`COMPLETE` headings, or files/decision entries over their word budgets (see [Living Docs](#living-docs))
 - Adopts the session ID from the in-progress manifest and validates a supplied override
 - Converts JSONL → llm-dev JSON transcript format
 - Generates outcomes from file operations in the conversation
@@ -163,7 +165,8 @@ Wind the session down — finalize session notes, write a handoff document, and 
 - `--session-id` — full conversation UUID or an exact existing Claude JSONL stem;
   truncated IDs are rejected
 - `--sanitize` — accepted for compatibility; redaction is already the default
-- `--dry-run` — preview without writing files
+- `--skip-state-check "<reason>"` — archive despite a failing state check; the reason is recorded in the manifest and the handoff and surfaced at the next `/init-session`
+- `--dry-run` — preview without writing files (the state check still runs)
 
 ### /stream
 
@@ -192,6 +195,14 @@ Manage work streams within a project. Streams are named, persistent units of wor
 /llm-dev:stream pause website
 /llm-dev:stream archive old-experiment
 /llm-dev:stream rename web web-platform
+```
+
+### /migrate-state
+
+Opt-in move from the legacy `CURRENT-TODOs.md` ledger to `CURRENT-STATE.md` + `CURRENT-DECISIONS.md`. The agent splits the ledger (verbatim moves: tasks and state → STATE, decisions in force → DECISIONS, superseded → `.archive/decisions-superseded.md`, history → `.archive/todos-history-<YYYYMMDD>.md`), then deletes it; the handler scaffolds missing files (never overwriting) and runs the state check.
+
+```
+/llm-dev:migrate-state [--scaffold] [--check] [--dry-run] [--project-path PATH]
 ```
 
 ### /update-agents-md
@@ -297,6 +308,16 @@ Archives include:
 - Per-session notes for cross-session learning
 - Per-session handoffs as high-signal re-entry points for the next session
 
+## Living Docs
+
+Documents are grouped by who reads them and when. Anything loaded every session stays small; history can grow but is never loaded by default.
+
+- **`CURRENT-STATE.md`** — read in full every session: Direction (3–5 goals), State (a snapshot rewritten each session, never appended), Pending (delete finished tasks, never tick them), optional Parked.
+- **`CURRENT-DECISIONS.md`** — decisions in force only, one `D-<n>` entry each (date, one-line decision, one-line why, a link). Superseded or retired entries move to `.archive/decisions-superseded.md` (append-only, not loaded).
+- **History** stays in `.archive/CHANGELOG.md`, the handoffs, the superseded-decisions archive, and git.
+
+`/end-session` enforces this on migrated projects (`CURRENT-STATE.md` present at the working-tree root): it fails, writing nothing, on ticked checkboxes outside code fences, headings with uppercase `DONE`/`COMPLETE`/`COMPLETED`, a file over its word budget (default 1000 for state, 600 for decisions), or a decision entry over 80 words. Budgets are configurable in `.llm-dev/config.json` (`{"version": 1, "state_check": {"state_words": …, "decisions_words": …, "decision_entry_words": …}}`). Offences present when the session started are marked as such; `--skip-state-check "<reason>"` is the escape hatch, recorded in the manifest and handoff and surfaced at the next `/init-session`. Projects still on `CURRENT-TODOs.md` get a one-line nudge toward `/llm-dev:migrate-state`, never a failure. New projects and workspaces get both files from the templates.
+
 ## Multi-Stream Session Tracking
 
 Streams let multiple parallel workstreams (features, bugfixes, experiments) live in the same project without interfering with each other's handoffs and transcripts.
@@ -354,6 +375,7 @@ llm-dev/
 │   ├── init-project.md
 │   ├── init-session.md
 │   ├── init-workspace.md
+│   ├── migrate-state.md
 │   ├── research-sweep.md
 │   ├── stream.md
 │   ├── references/
@@ -365,6 +387,7 @@ llm-dev/
 │       ├── init-project.py
 │       ├── init-session.py
 │       ├── init-workspace.py
+│       ├── migrate-state.py
 │       ├── research-sweep.py
 │       └── stream.py
 ├── hooks/                    # Hook configuration

@@ -45,6 +45,7 @@ import _index_gen
 import _archive
 import _transcript
 import _plugin
+import _state_check
 
 
 def build_transcript_filename(yyyymmdd: str, nnn: str, title_kebab: str,
@@ -391,6 +392,17 @@ class TranscriptGenerator:
         # check (issue #127). Validated up front so a bad path writes nothing.
         self.notes_file = self._validate_draft_path(kwargs.get('notes_file'), '--notes-file')
         self.handoff_file = self._validate_draft_path(kwargs.get('handoff_file'), '--handoff-file')
+        # Escape hatch for the living-docs state check (#128). The reason is
+        # required (recorded in the manifest + handoff), so an empty one is
+        # rejected here, before anything is written.
+        self.skip_state_check = kwargs.get('skip_state_check')
+        if self.skip_state_check is not None:
+            self.skip_state_check = str(self.skip_state_check).strip()
+            if not self.skip_state_check:
+                raise ValueError(
+                    "--skip-state-check needs a non-empty reason "
+                    "(it is recorded in the manifest and the handoff)")
+        self._state_check_skipped: dict | None = None
 
         # Additional outcome fields
         self.provided_files_modified = kwargs.get('files_modified', '')
@@ -811,6 +823,117 @@ class TranscriptGenerator:
             file=sys.stderr,
         )
         sys.exit(1)
+
+    def _other_live_sessions(self) -> list[dict]:
+        """In-progress manifests other than this session's (parallel sessions
+        that may have edited the shared living docs)."""
+        own_id = self.session_id
+        own_num = self.session_num
+        out = []
+        for m in _manifest.iter_manifests(self.archive_dir):
+            if m.get("status") not in _manifest.LIVE_STATUSES:
+                continue
+            if m.get("session_id") == own_id or m.get("number") == own_num:
+                continue
+            out.append(m)
+        return out
+
+    def _run_state_check(self) -> None:
+        """Enforce CURRENT-STATE.md / CURRENT-DECISIONS.md (#128).
+
+        Migrated projects only. Writes nothing. On failure without
+        --skip-state-check: stdout `STATE_CHECK_FAILED: <json>`, a stderr
+        listing, exit 1 (mirrors PII_REVIEW_NEEDED). With the skip, records
+        the reason + offence count for finalize_manifest and the handoff.
+        """
+        skip_reason = getattr(self, "skip_state_check", None)
+        root = _state_check.docs_root(self._start_dir(), self.archive_dir)
+        result = _state_check.check_project(root)
+        for msg in result.warnings + result.notices:
+            print(msg, file=sys.stderr)
+        if result.mode != _state_check.MODE_MIGRATED:
+            if skip_reason:
+                print("Notice: --skip-state-check has no effect: no "
+                      f"{_state_check.STATE_FILE} at {root}.", file=sys.stderr)
+            return
+
+        base = (getattr(self, "_resolved_manifest", None) or {}).get("state_baseline")
+        _state_check.mark_preexisting(result.offences, base)
+        files = ", ".join(result.files)
+        if not result.offences:
+            note = (" (--skip-state-check not needed; nothing recorded)"
+                    if skip_reason else "")
+            print(f"State check: passed ({files}){note}")
+            return
+
+        n = len(result.offences)
+        listing = "\n".join(_state_check.format_offence_lines(result.offences))
+        if skip_reason:
+            self._state_check_skipped = {"reason": skip_reason, "offences": n}
+            print(
+                f"\nNotice: state check SKIPPED (--skip-state-check "
+                f"{skip_reason!r}) with {n} offence(s) in {root}:\n"
+                f"{listing}\n"
+                f"Recorded in the manifest and the handoff; fix before the next "
+                f"end-session.",
+                file=sys.stderr,
+            )
+            return
+
+        others = self._other_live_sessions()
+        ids = [m.get("session_id") or m.get("conversation_id") or "?" for m in others]
+        other_note = ""
+        if others:
+            shown = ", ".join(
+                f"#{m.get('number')} {str(m.get('session_id') or '?')[:8]}" for m in others)
+            other_note = (
+                f"{len(others)} other live session(s) ({shown}) may have introduced "
+                f"some of these lines; if so, use --skip-state-check \"<reason>\".")
+        instruction = (
+            "Fix each offence and re-run end-session: delete finished tasks (never "
+            "tick them), move shipped work to the CHANGELOG/handoff, rewrite the "
+            "State snapshot instead of appending, move superseded/retired "
+            "decisions to .archive/decisions-superseded.md. Nothing was written. "
+            "If the offences are not yours to fix, re-run with "
+            "--skip-state-check \"<reason>\" (recorded in the manifest and handoff).")
+        print("STATE_CHECK_FAILED: " + json.dumps({
+            "files": [str(root / f) for f in result.files],
+            "offences": [o.to_dict() for o in result.offences],
+            "budgets": result.budgets,
+            "other_live_sessions": ids,
+            "instruction": instruction,
+        }))
+        print(
+            f"\nError: state check failed — {n} offence(s) in the living docs at "
+            f"{root}:\n{listing}"
+            + (f"\n{other_note}" if other_note else "")
+            + f"\n{instruction}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    def _record_state_check_skip_in_handoff(self) -> None:
+        """Append a `## State Check Skipped` section to this session's handoff
+        (once), so the skipped check is visible at re-entry, not only in the
+        manifest. No handoff (--no-handoff) → the manifest record stands alone."""
+        skip = getattr(self, "_state_check_skipped", None)
+        if not skip:
+            return
+        handoff = self._session_doc_path("handoff")
+        if not handoff.exists():
+            return
+        body = handoff.read_text(encoding="utf-8")
+        if "## State Check Skipped" in body:
+            return
+        section = (
+            "\n## State Check Skipped\n\n"
+            f"- Reason: {skip['reason']}\n"
+            f"- Offences: {skip['offences']} in CURRENT-STATE.md / CURRENT-DECISIONS.md\n"
+            "- Fix before the next end-session.\n"
+        )
+        prefix = body if body.endswith("\n") else body + "\n"
+        handoff.write_text(prefix + section, encoding="utf-8")
+        print(f"Handoff: appended '## State Check Skipped' to {handoff.name}")
 
     def _find_session_id(self) -> str | None:
         """Find session ID from index placeholder or most recent JSONL."""
@@ -1351,6 +1474,12 @@ class TranscriptGenerator:
                             if handoff_abs.exists() else None),
             },
         })
+        # Escape-hatch trace (#128): surfaced at the next init-session. A run
+        # whose check passed clears a stale record from an earlier --force run.
+        if getattr(self, "_state_check_skipped", None):
+            match["state_check_skipped"] = dict(self._state_check_skipped)
+        else:
+            match.pop("state_check_skipped", None)
         dirname = f"{date}-{self.session_id}" if match.get("session_id") else self.conversation_id
 
         # An explicit --session-id correction changes the manifest's dirname
@@ -2156,6 +2285,11 @@ class TranscriptGenerator:
         print(f"Session: {self.session_id}")
         print(f"Output: {self.output_file}")
 
+        # Living-docs state check (#128) — first, before the version prompt and
+        # before the first write, in live and dry-run modes alike. A failure
+        # exits 1 having written nothing.
+        self._run_state_check()
+
         # Calculate new version
         current_version = self._read_current_version()
         if self.bump_type == 'major':
@@ -2208,9 +2342,13 @@ class TranscriptGenerator:
             print("\n[DRY RUN COMPLETE]")
             return
 
-        # Refuse to archive without a handoff at the resolved slug (before any
-        # writes, so a failure leaves no partial bundle). --no-handoff overrides.
+        # Refuse to archive without a handoff at the resolved slug, before the
+        # transcript/manifest/index writes and the commit, so a failure leaves
+        # no partial bundle. (Not before *any* write: `_import_draft_files`
+        # above may already have copied --notes-file / --handoff-file in.)
+        # --no-handoff overrides.
         self._check_handoff_present()
+        self._record_state_check_skip_in_handoff()
 
         # Serialize and scan for PII
         content = json.dumps(transcript, indent=2, ensure_ascii=False)
@@ -2416,6 +2554,14 @@ Examples:
              "linked worktree)"
     )
     parser.add_argument(
+        '--skip-state-check',
+        default=None,
+        metavar='REASON',
+        help='Archive even though CURRENT-STATE.md / CURRENT-DECISIONS.md fail '
+             'the state check. REASON is required; it is recorded in the '
+             'manifest and the handoff and surfaced at the next init-session'
+    )
+    parser.add_argument(
         '--handoff-file',
         default=None,
         metavar='PATH',
@@ -2452,6 +2598,7 @@ Examples:
             infer_session_id=args.infer_session_id,
             notes_file=args.notes_file,
             handoff_file=args.handoff_file,
+            skip_state_check=args.skip_state_check,
             files_modified=getattr(args, 'files_modified', ''),
             artifacts=getattr(args, 'artifacts', ''),
             decisions=getattr(args, 'decisions', ''),

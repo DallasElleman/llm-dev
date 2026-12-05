@@ -17,6 +17,10 @@ from pathlib import Path
 import _plugin
 
 
+# Living docs (#128) — not copied over an unmigrated CURRENT-TODOs.md.
+LIVING_DOCS = ('CURRENT-STATE.md', 'CURRENT-DECISIONS.md')
+
+
 def get_plugin_root() -> Path:
     """Get the plugin root directory from environment or this file's location."""
     return _plugin.plugin_root()
@@ -141,118 +145,6 @@ def phase2_locate_template(plugin_root: Path) -> Path:
     return template_path
 
 
-def _strip_trailing_blank(lines: list) -> list:
-    """Return copy of lines with trailing blank lines removed."""
-    lines = list(lines)
-    while lines and not lines[-1].strip():
-        lines.pop()
-    return lines
-
-
-def _make_minimal_streams_block(today: str) -> list:
-    """Return lines for a minimal ## Streams section."""
-    return [
-        '## Streams',
-        '',
-        '| Slug | Name | Status | Claim | Since | Last Touched | Last Handoff |',
-        '|------|------|--------|-------|-------|--------------|--------------|',
-        f'| main | Main | active | unclaimed | — | {today} | |',
-        '',
-        '<!-- Add streams with: /llm-dev:stream new <slug> "<name>" -->',
-    ]
-
-
-def _remove_orphaned_streams_table(lines: list) -> tuple:
-    """Strip Streams-table blocks that appear outside a ## Streams section.
-
-    A Streams-table block starts with a '| Slug |' header row and includes all
-    immediately following pipe-delimited rows.  Returns (cleaned_lines, was_changed).
-    """
-    result = []
-    changed = False
-    in_streams_section = False
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        if re.match(r'^## Streams\s*$', line):
-            in_streams_section = True
-            result.append(line)
-            i += 1
-        elif re.match(r'^## ', line):
-            in_streams_section = False
-            result.append(line)
-            i += 1
-        elif not in_streams_section and re.match(r'^\| *Slug *\|', line, re.IGNORECASE):
-            # Orphaned Streams table header — skip it and all following table rows.
-            changed = True
-            while i < len(lines) and lines[i].strip().startswith('|'):
-                i += 1
-        else:
-            result.append(line)
-            i += 1
-    return result, changed
-
-
-def _migrate_streams_to_top(content: str, today: str) -> tuple:
-    """Ensure ## Streams is the first ## section in the document.
-
-    Idempotent: second call on already-migrated content returns (content, False).
-    If no ## Streams section exists, synthesizes a minimal one.
-    Returns (new_content, was_changed).
-    """
-    lines = content.splitlines()
-    h2_pos = [i for i, ln in enumerate(lines) if re.match(r'^## ', ln)]
-
-    if not h2_pos:
-        streams_lines = _make_minimal_streams_block(today)
-        new_lines = _strip_trailing_blank(lines) + [''] + streams_lines
-        return '\n'.join(new_lines) + '\n', True
-
-    streams_h2_idx = None
-    for idx, ln_i in enumerate(h2_pos):
-        if lines[ln_i].strip() == '## Streams':
-            streams_h2_idx = idx
-            break
-
-    if streams_h2_idx is None:
-        insert_at = h2_pos[0]
-        header = _strip_trailing_blank(lines[:insert_at])
-        streams_block = _make_minimal_streams_block(today)
-        # Remove any bare Streams table rows left by a previous partial migration.
-        rest, _ = _remove_orphaned_streams_table(lines[insert_at:])
-        new_lines = header + [''] + streams_block + [''] + rest
-        new_lines = _strip_trailing_blank(new_lines)
-        return '\n'.join(new_lines) + '\n', True
-
-    if streams_h2_idx == 0:
-        # Already at top — clean up any orphaned Streams table rows elsewhere.
-        cleaned, orphans_removed = _remove_orphaned_streams_table(lines)
-        if orphans_removed:
-            cleaned = _strip_trailing_blank(cleaned)
-            return '\n'.join(cleaned) + '\n', True
-        return content, False
-
-    def get_section(idx):
-        start = h2_pos[idx]
-        end = h2_pos[idx + 1] if idx + 1 < len(h2_pos) else len(lines)
-        return _strip_trailing_blank(lines[start:end])
-
-    header = _strip_trailing_blank(lines[:h2_pos[0]])
-    sections = [get_section(i) for i in range(len(h2_pos))]
-
-    streams_sec = sections.pop(streams_h2_idx)
-    sections.insert(0, streams_sec)
-
-    result = list(header)
-    for sec in sections:
-        result.append('')
-        result.extend(sec)
-
-    result = _strip_trailing_blank(result)
-    new_content = '\n'.join(result) + '\n'
-    return new_content, new_content != content
-
-
 def phase3_create_workspace_structure(info: dict, template_path: Path, dry_run: bool) -> None:
     """Phase 3: Create workspace directory structure"""
     print("=== Phase 3: Create Workspace Structure ===\n")
@@ -269,7 +161,13 @@ def phase3_create_workspace_structure(info: dict, template_path: Path, dry_run: 
         print(f"[DRY RUN] Would copy template from: {template_path}")
     else:
         workspace_path.mkdir(parents=True, exist_ok=True)
-        today = datetime.now().strftime('%Y-%m-%d')
+        legacy_ledger = ((workspace_path / 'CURRENT-TODOs.md').exists()
+                         and not (workspace_path / 'CURRENT-STATE.md').exists())
+        if legacy_ledger:
+            print("Note: CURRENT-TODOs.md found and no CURRENT-STATE.md — "
+                  "not adding the new living docs. Run /llm-dev:migrate-state "
+                  "to split the ledger into CURRENT-STATE.md + "
+                  "CURRENT-DECISIONS.md.\n")
 
         for item in template_path.iterdir():
             if item.name in ('.git', '.gitmodules-template'):
@@ -284,18 +182,12 @@ def phase3_create_workspace_structure(info: dict, template_path: Path, dry_run: 
                         print(f"Copied: {item.name}/")
                     else:
                         print(f"Skipped: {item.name}/ (already exists)")
-                elif item.name == 'CURRENT-TODOs.md':
-                    if dest.exists():
-                        existing = dest.read_text(encoding='utf-8')
-                        new_content, changed = _migrate_streams_to_top(existing, today)
-                        if changed:
-                            dest.write_text(new_content, encoding='utf-8')
-                            print(f"Migrated: {item.name} (## Streams moved to top)")
-                        else:
-                            print(f"Already current: {item.name}")
-                    else:
-                        shutil.copy2(item, dest)
-                        print(f"Copied: {item.name}")
+                elif item.name in LIVING_DOCS and legacy_ledger:
+                    # Copying the new templates beside an unmigrated
+                    # CURRENT-TODOs.md would instantly enroll the project in
+                    # end-session's state check (#128). Migration is opt-in.
+                    print(f"Skipped: {item.name} (CURRENT-TODOs.md present — "
+                          f"run /llm-dev:migrate-state to adopt it)")
                 else:
                     if not dest.exists():
                         shutil.copy2(item, dest)

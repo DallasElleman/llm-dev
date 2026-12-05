@@ -9,6 +9,10 @@ One-shot, reversible migration of the legacy archive format (markdown
 unified-git-state format: per-session `.archive/sessions/<id>/manifest.json`,
 per-stream `.archive/streams/<slug>.json`, and a derived `_index.md`.
 
+This migrates the archive *format* only. Splitting the `CURRENT-TODOs.md`
+ledger itself into `CURRENT-STATE.md` + `CURRENT-DECISIONS.md` is a separate,
+opt-in step: `/llm-dev:migrate-state`.
+
 ## What it does
 
 1. Resolves the project's `.archive/` (container or in-place layout).

@@ -14,11 +14,13 @@ next session, then archive this conversation as a JSON transcript.
 
 1. **Reconcile the project's living state.** Before writing any session
    artifact, bring the project itself up to date with what this session
-   changed: its progress ledger (`CURRENT-TODOs.md` or the project's
-   equivalent), any documentation the work invalidated, and the issue
-   tracker. Do this *first* — the notes and handoff should describe a repo
-   that already reflects the session, not work the repo hasn't absorbed yet.
-   Follow the **Project State Nudge** section below.
+   changed: its living docs (`CURRENT-STATE.md` + `CURRENT-DECISIONS.md`; on a
+   project not yet migrated, `CURRENT-TODOs.md`), any documentation the work
+   invalidated, and the issue tracker. Do this *first* — the notes and
+   handoff should describe a repo that already reflects the session, not work
+   the repo hasn't absorbed yet. Follow the **Project State Nudge** section
+   below. On a migrated project the handler **fails** (writing nothing) if the
+   living docs break the rules in **State Check** below — fix and re-run.
 2. **Finalize the session notes.** Before writing the handoff, do a final pass
    on this session's notes file (`.archive/session-notes/{date_yyyymmdd}-{NNN}-*-session-notes.md`):
    capture what worked, lessons learned, mistakes made, and assumptions proven
@@ -37,7 +39,7 @@ next session, then archive this conversation as a JSON transcript.
    Follow the **Handoff Nudge** section below.
 5. **Run the transcript handler** to archive everything:
    ```bash
-   python3 <llm-dev-plugin-root>/commands/handlers/end-session.py <number> "<title>" --session-id <your-conversation-uuid> [--topics "topic1, topic2"] [--no-sanitize] [--no-push] [--force] [--allow-empty] [--no-handoff] [--notes-file PATH] [--handoff-file PATH] [--project-path PATH] [--dry-run]
+   python3 <llm-dev-plugin-root>/commands/handlers/end-session.py <number> "<title>" --session-id <your-conversation-uuid> [--topics "topic1, topic2"] [--no-sanitize] [--no-push] [--force] [--allow-empty] [--no-handoff] [--notes-file PATH] [--handoff-file PATH] [--skip-state-check "<reason>"] [--project-path PATH] [--dry-run]
    ```
 
    `<llm-dev-plugin-root>` is `$GROK_PLUGIN_ROOT` or `$CLAUDE_PLUGIN_ROOT` if
@@ -70,11 +72,24 @@ next session, then archive this conversation as a JSON transcript.
 >
 > Update, in this order:
 >
-> - **Progress ledger** — `CURRENT-TODOs.md`, or whatever the project keeps
->   (a roadmap, a status doc, a stream section). Current version, executive
->   summary, what shipped this session, what moved to next, what's now
->   blocked. A ledger whose summary describes a state two sessions old is
->   worse than no ledger.
+> - **`CURRENT-STATE.md`** (read in full every session, so keep it small):
+>   - **Rewrite the State snapshot** — version, what's deployed, what's in
+>     progress, known risks *as of now*. Rewrite it; never append history.
+>   - **Pending: delete finished tasks, add discovered ones.** Never tick a
+>     box or mark a heading DONE — delete the line. Change **Direction** only
+>     if the goals really changed.
+> - **`CURRENT-DECISIONS.md`** (decisions in force only):
+>   - **Add** a `D-<n>` entry for a decision a new agent would plausibly
+>     reverse without it — one line decision, one line why, a link.
+>   - **Supersede or retire**: move an entry that is superseded (`superseded
+>     by D-NN`) or now enforced by code/tests/CLAUDE.md (`retired: enforced by
+>     <X>`) to `.archive/decisions-superseded.md`, with the date.
+> - **What shipped goes to the CHANGELOG and the handoff — never the living
+>   docs.** They hold what is *current*; history lives in the archive and git.
+>   If you trimmed or moved content to get under budget, say so in the handoff.
+> - *Project not migrated yet* (`CURRENT-TODOs.md`, no `CURRENT-STATE.md`):
+>   update the ledger's current state and pending work the same way, and
+>   suggest `/llm-dev:migrate-state` to the user. It is not checked.
 > - **Project documentation** materially invalidated by the work — `README`,
 >   `CLAUDE.md`/`AGENTS.md`, design docs, command or skill docs. If the
 >   session changed a behavior, flag or fix the text that still describes the
@@ -91,6 +106,49 @@ next session, then archive this conversation as a JSON transcript.
 > ledger and doc edits are yours to commit (they belong with the work they
 > describe, not with the transcript). The handler prints a reminder listing
 > anything still uncommitted outside the archive.
+
+## State Check
+
+On a **migrated** project (`CURRENT-STATE.md` at the root of the working tree
+you edit — the stream worktree in a container, the linked worktree when you
+work in one), the handler checks `CURRENT-STATE.md` and `CURRENT-DECISIONS.md`
+**first** — before the version prompt and before writing anything — in live
+and `--dry-run` runs alike. Each file fails on:
+
+- a **ticked checkbox** (`- [x]`, `* [X]`, `1. [x]`) outside fenced code
+  blocks — delete finished tasks instead;
+- a **heading** containing uppercase `DONE`, `COMPLETE` or `COMPLETED`
+  ("## Complete the lit review" is fine; body text is not checked);
+- **over budget**: whole-file word count (`len(text.split())`, comments and
+  code included) above `state_words` (default 1000) / `decisions_words`
+  (default 600);
+- (decisions only) a **`D-<n>` entry** (a `##`–`####` heading starting
+  `D-<digits>`, through the next heading) above `decision_entry_words`
+  (default 80).
+
+Budgets are per project in optional `.llm-dev/config.json` at the working-tree
+root: `{"version": 1, "state_check": {"state_words": 1000, "decisions_words":
+600, "decision_entry_words": 80}}` (any key may be omitted; a bad value warns
+and uses the default). A project with only `CURRENT-TODOs.md` gets a one-line
+notice pointing to `/llm-dev:migrate-state`, never a failure; a project with
+neither file is not checked. If only `CURRENT-DECISIONS.md` is missing, the
+state file is still checked.
+
+On failure the handler prints `STATE_CHECK_FAILED: <json>` on stdout
+(`files`, `offences: [{file, line, rule, detail, preexisting}]`, `budgets`,
+`other_live_sessions`, `instruction`) and a `file:line  rule  detail` listing
+on stderr, then exits 1 **having written nothing** (no transcript, manifest,
+notes/handoff copy, CHANGELOG, commit). Fix each offence and re-run in the
+same turn. A passing run prints `State check: passed (...)`.
+
+`/init-session` records the offences already present at session start; any
+such offence is marked `(present at session start — not introduced by this
+session)`. When other sessions are live, the error names them — a parallel
+session may have introduced a line. If an offence is genuinely not yours to fix
+now, re-run with `--skip-state-check "<reason>"`: the check still runs, the
+archive proceeds, and the reason + offence count are recorded in the manifest
+(`state_check_skipped`), appended to the handoff as `## State Check Skipped`,
+and surfaced at the next `/init-session`. Skipping is allowed, never silent.
 
 ## Session Notes Nudge
 
@@ -264,10 +322,11 @@ layouts (`.bare/`) are unaffected.
 - `--no-handoff` — Archive without requiring a session-handoff at the resolved stream slug (downgrades the missing-handoff hard error to a notice).
 - `--notes-file PATH` — Copy PATH into the archive as this session's notes (replacing the init template) before archiving. The path is checked up front; a missing file is an error and nothing is written.
 - `--handoff-file PATH` — Copy PATH into the archive as this session's handoff before the missing-handoff check. Same validation as `--notes-file`.
+- `--skip-state-check "<reason>"` — Archive even though the living docs fail the **State Check**. The reason is required (an empty one is rejected before anything is written) and is recorded in the manifest and the handoff and surfaced at the next `/init-session`.
 - `--project-path PATH` — Explicit project root to search from (default: cwd). Use this when running from a parent workspace so the correct project's `.archive/` is targeted instead of the workspace's.
 - `--session-id ID` — This conversation's full UUID or exact existing Claude JSONL stem. Truncated IDs are rejected before archival begins. **Always pass it** — it cross-corrects a wrongly-bound manifest and is the required recovery input when no manifest carries the session number.
 - `--infer-session-id` — Last-resort opt-in to freshest-JSONL inference when no manifest carries the number (pre-manifest legacy sessions only). Prints what it inferred; refused when any other in-progress manifest exists.
-- `--dry-run` — Preview without writing files
+- `--dry-run` — Preview without writing files (the state check still runs and can fail)
 
 ## Example
 

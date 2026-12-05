@@ -14,6 +14,8 @@
 ├── src/                # Source code
 ├── tests/              # Test suites
 ├── CLAUDE.md           # (this document)
+├── CURRENT-DECISIONS.md # Decisions in force (read every session)
+├── CURRENT-STATE.md    # Direction, state, pending work (read every session)
 └── README.md
 ```
 # Guidance:
