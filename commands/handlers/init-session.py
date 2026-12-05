@@ -865,6 +865,28 @@ def main():
         print("Update this file throughout the session with lessons, mistakes,")
         print("and assumptions proven wrong — it will be distilled later.")
 
+    # Linked worktree (issue #127): the archive above is the main checkout's,
+    # which a harness-confined session (e.g. after EnterWorktree) may not be
+    # allowed to edit. Offer a git-ignored, worktree-local drafts location that
+    # end-session copies in via --notes-file / --handoff-file.
+    wt_top = (_archive.worktree_toplevel(start_dir)
+              if _archive.main_worktree(start_dir) is not None else None)
+    if wt_top is not None:
+        try:
+            drafts = _archive.ensure_drafts_dir(wt_top)
+            d_notes = drafts / f"{new_num_padded}-session-notes.md"
+            d_handoff = drafts / f"{new_num_padded}-session-handoff.md"
+            if notes_path is not None and notes_path.exists() and not d_notes.exists():
+                d_notes.write_text(notes_path.read_text(encoding="utf-8"),
+                                   encoding="utf-8")
+            print()
+            print(f"Linked worktree: if you cannot edit the archive in the main "
+                  f"checkout, draft in {drafts} (git-ignored) and end with:")
+            print(f"  --notes-file {d_notes} --handoff-file {d_handoff}")
+        except OSError as e:
+            print(f"Warning: could not prepare worktree drafts dir: {e}",
+                  file=sys.stderr)
+
     # Stream-aware prior-session context for Claude to Read after init, gated by
     # read-time author trust (own + allowlist consumption — unified-git-state §4).
     allowlist = _trust.load_allowlist(start_dir)

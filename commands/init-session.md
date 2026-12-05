@@ -149,6 +149,18 @@ tasks. Capture wins as readily as misses — positive validations are just
 as much fuel for future improvement as corrections. Favor specific,
 durable observations over play-by-play narration.
 
+### Linked worktrees
+
+Init from the **main checkout**, before any `EnterWorktree`. Do not init from
+inside a linked worktree expecting a separate archive: from a linked worktree
+of an in-place repo the handlers always use the main checkout's `.archive/`
+(announced on stderr), so numbering, claims, and records stay in one place.
+The worktree's committed `.archive/` copy is never written. When init does run
+from a worktree, it creates a git-ignored `<worktree>/.llm-dev-drafts/` with a
+copy of the notes template and prints the `--notes-file` / `--handoff-file`
+flags to pass to `/end-session`. Use them if the harness won't let you edit the
+main checkout. Container layouts (`.bare/`) are unaffected.
+
 ## Usage
 
 `<llm-dev-plugin-root>` is `$GROK_PLUGIN_ROOT` or `$CLAUDE_PLUGIN_ROOT` if

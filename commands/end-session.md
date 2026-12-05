@@ -37,7 +37,7 @@ next session, then archive this conversation as a JSON transcript.
    Follow the **Handoff Nudge** section below.
 5. **Run the transcript handler** to archive everything:
    ```bash
-   python3 <llm-dev-plugin-root>/commands/handlers/end-session.py <number> "<title>" --session-id <your-conversation-uuid> [--topics "topic1, topic2"] [--no-sanitize] [--no-push] [--force] [--allow-empty] [--no-handoff] [--project-path PATH] [--dry-run]
+   python3 <llm-dev-plugin-root>/commands/handlers/end-session.py <number> "<title>" --session-id <your-conversation-uuid> [--topics "topic1, topic2"] [--no-sanitize] [--no-push] [--force] [--allow-empty] [--no-handoff] [--notes-file PATH] [--handoff-file PATH] [--project-path PATH] [--dry-run]
    ```
 
    `<llm-dev-plugin-root>` is `$GROK_PLUGIN_ROOT` or `$CLAUDE_PLUGIN_ROOT` if
@@ -219,6 +219,18 @@ and no stream interaction.
    resolved slug is a hard error (pass `--no-handoff` to archive without one).
 9. **Pushes the commit** — Pushes by default (best-effort and non-fatal; a missing upstream just warns). Pass `--no-push` to skip.
 
+### Ending from a linked worktree
+
+From a linked git worktree of an in-place repo (e.g. a background job after
+`EnterWorktree`, under `.claude/worktrees/<name>/`), the handler uses the
+**main checkout's** `.archive/`, not the worktree's committed copy, and says so
+on stderr. The in-progress manifest, notes, and stream claim live only there;
+the archive commit lands on the main checkout's branch. If the harness won't
+let you edit the main checkout, write the notes and handoff inside the worktree
+under `.llm-dev-drafts/` (git-ignored by its own `*` `.gitignore`; create it if
+init didn't), then pass `--notes-file PATH --handoff-file PATH`. Container
+layouts (`.bare/`) are unaffected.
+
 ## Arguments
 
 - `conversation-number` — The session number (from `/init-session`)
@@ -230,6 +242,8 @@ and no stream interaction.
 - `--force` — Re-finalize even if this session number's manifest is already `complete` (a re-run). Without it, an already-archived number is a hard error to prevent silently overwriting a completed manifest. A session that claimed its stream *after* init has no stream on its manifest, and the claim is released by the first run — so a `--force` re-run of one of those also needs an explicit `--stream <slug>`.
 - `--allow-empty` — Archive even when a transcript file was found on disk but imported **zero** dialogue entries. Without it this is a hard error: a file that imports to nothing is the signature of a broken importer, not an empty session (issue #96 shipped precisely because nothing checked). Use it only for a session that genuinely had no dialogue.
 - `--no-handoff` — Archive without requiring a session-handoff at the resolved stream slug (downgrades the missing-handoff hard error to a notice).
+- `--notes-file PATH` — Copy PATH into the archive as this session's notes (replacing the init template) before archiving. The path is checked up front; a missing file is an error and nothing is written.
+- `--handoff-file PATH` — Copy PATH into the archive as this session's handoff before the missing-handoff check. Same validation as `--notes-file`.
 - `--project-path PATH` — Explicit project root to search from (default: cwd). Use this when running from a parent workspace so the correct project's `.archive/` is targeted instead of the workspace's.
 - `--session-id ID` — This conversation's full UUID or exact existing Claude JSONL stem. Truncated IDs are rejected before archival begins. **Always pass it** — it cross-corrects a wrongly-bound manifest and is the required recovery input when no manifest carries the session number.
 - `--infer-session-id` — Last-resort opt-in to freshest-JSONL inference when no manifest carries the number (pre-manifest legacy sessions only). Prints what it inferred; refused when any other in-progress manifest exists.

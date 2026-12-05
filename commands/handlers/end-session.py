@@ -28,6 +28,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import unicodedata
@@ -359,6 +360,11 @@ class TranscriptGenerator:
         # Opt-in to freshest-JSONL inference when no manifest carries this
         # session number (issue #108: the guess is no longer implicit).
         self.infer_session_id = kwargs.get('infer_session_id', False)
+        # Drafts written outside the archive (e.g. inside a linked worktree the
+        # harness confines the session to) and copied in before the handoff
+        # check (issue #127). Validated up front so a bad path writes nothing.
+        self.notes_file = self._validate_draft_path(kwargs.get('notes_file'), '--notes-file')
+        self.handoff_file = self._validate_draft_path(kwargs.get('handoff_file'), '--handoff-file')
 
         # Additional outcome fields
         self.provided_files_modified = kwargs.get('files_modified', '')
@@ -372,6 +378,8 @@ class TranscriptGenerator:
             raise FileNotFoundError("No .archive/transcripts directory found")
 
         self.project_dir = self.archive_dir.parent
+        # Ran from a linked worktree (archive redirected to the main checkout)?
+        self.in_linked_worktree = _archive.main_worktree(self._start_dir()) is not None
         if self.session_id is not None:
             self.session_id = _session.validate_explicit_session_id(
                 self.session_id, self.project_dir)
@@ -464,6 +472,37 @@ class TranscriptGenerator:
         when given, else cwd. Mirrors init-session's `start_dir`."""
         raw = getattr(self, "project_path", None)
         return Path(raw).resolve() if raw else Path.cwd()
+
+    @staticmethod
+    def _validate_draft_path(raw: str | None, flag: str) -> Path | None:
+        if not raw:
+            return None
+        path = Path(raw).expanduser().resolve()
+        if not path.is_file():
+            raise FileNotFoundError(f"{flag} {raw}: no such file")
+        return path
+
+    def _session_doc_path(self, kind: str) -> Path:
+        """Archive path of this session's `notes` or `handoff` document."""
+        return (self.archive_dir / f"session-{kind}"
+                / build_session_doc_filename(self.date_yyyymmdd, self.session_num_padded,
+                                             f"session-{kind}.md", self.stream_slug))
+
+    def _import_draft_files(self) -> None:
+        """Copy --notes-file / --handoff-file into the archive as this
+        session's notes / handoff, before they are checked and committed."""
+        for kind, src in (("notes", self.notes_file), ("handoff", self.handoff_file)):
+            if src is None:
+                continue
+            dest = self._session_doc_path(kind)
+            if self.dry_run:
+                print(f"Would copy {src} -> {dest}")
+                continue
+            if src == dest.resolve():
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, dest)
+            print(f"Copied {kind}: {src} -> {dest}")
 
     def _find_archive_dir(self) -> Path | None:
         """Resolve the .archive dir for both layouts via the shared resolver."""
@@ -720,14 +759,14 @@ class TranscriptGenerator:
         so a session can't be archived without a re-entry point. `--no-handoff`
         downgrades this to a notice (for sessions that intentionally have none).
         """
-        handoff_path = (
-            self.archive_dir / "session-handoff"
-            / build_session_doc_filename(self.date_yyyymmdd, self.session_num_padded,
-                                         "session-handoff.md", self.stream_slug)
-        )
+        handoff_path = self._session_doc_path("handoff")
         if handoff_path.exists():
             return
         rel = handoff_path.relative_to(self.project_dir)
+        worktree_hint = (
+            " From a linked worktree, write the handoff inside the worktree "
+            "(e.g. .llm-dev-drafts/) and pass --handoff-file PATH."
+            if getattr(self, "in_linked_worktree", False) else "")
         if self.no_handoff:
             print(
                 f"\nNotice: no session-handoff at {rel} (--no-handoff); "
@@ -739,7 +778,8 @@ class TranscriptGenerator:
         print(
             f"\nError: no session-handoff file found at {rel} — refusing to "
             f"archive without a re-entry point. Write the handoff first, or pass "
-            f"--no-handoff to override.{self._missing_handoff_stream_hint()}",
+            f"--no-handoff to override.{self._missing_handoff_stream_hint()}"
+            f"{worktree_hint}",
             file=sys.stderr,
         )
         sys.exit(1)
@@ -1405,37 +1445,79 @@ class TranscriptGenerator:
 
         return '\n'.join(lines)
 
-    def update_changelog(self, transcript: dict) -> None:
-        """Update CHANGELOG.md with new entry at top."""
+    @staticmethod
+    def _insert_changelog_entry(content: str, entry: str) -> str:
+        """Return `content` with `entry` inserted as the newest versioned entry.
+
+        The entry goes immediately before the first versioned heading
+        (`## [<digit>...`), i.e. after the `[Unreleased]` section and all its
+        content, which is left byte-identical. With no versioned heading, it
+        goes after the `[Unreleased]` section (before the next `## ` heading or
+        at end of file); with neither, before the first `## [` heading or at
+        end of file.
+        """
+        def insert_at(idx: int) -> str:
+            head = content[:idx]
+            if head and not head.endswith('\n\n'):
+                head += '\n' if head.endswith('\n') else '\n\n'
+            return head + entry + '\n\n' + content[idx:]
+
+        def append() -> str:
+            head = content
+            if head and not head.endswith('\n\n'):
+                head += '\n' if head.endswith('\n') else '\n\n'
+            return head + entry + '\n'
+
+        versioned = re.search(r'^## \[\d', content, re.MULTILINE)
+        if versioned:
+            return insert_at(versioned.start())
+
+        unreleased = re.search(r'^## \[Unreleased\]', content, re.MULTILINE)
+        if unreleased:
+            nxt = re.search(r'^## ', content[unreleased.end():], re.MULTILINE)
+            if nxt:
+                return insert_at(unreleased.end() + nxt.start())
+            return append()
+
+        first = re.search(r'^## \[', content, re.MULTILINE)
+        if first:
+            return insert_at(first.start())
+        return append()
+
+    def update_changelog(self, transcript: dict) -> bool:
+        """Add a new entry to CHANGELOG.md as the newest versioned entry.
+
+        Returns True only if the file now contains the entry and its content
+        changed; False means nothing was written (#126: the old regex silently
+        matched nothing when `[Unreleased]` had content).
+        """
         changelog_entry = self._format_changelog_entry(transcript)
 
         if self.changelog_path.exists():
             content = self.changelog_path.read_text(encoding='utf-8')
-
-            # Insert after ## [Unreleased] section (before next ## [)
-            if '## [Unreleased]' in content:
-                pattern = r'(## \[Unreleased\].*?\n)(\n*)(## \[)'
-                replacement = r'\1\n' + changelog_entry + r'\n\n\3'
-                new_content = re.sub(pattern, replacement, content, count=1)
-            else:
-                # Insert after header (before first ## [ entry)
-                lines = content.split('\n')
-                insert_idx = len(lines)
-                for i, line in enumerate(lines):
-                    if line.startswith('## ['):
-                        insert_idx = i
-                        break
-                lines.insert(insert_idx, '\n' + changelog_entry + '\n')
-                new_content = '\n'.join(lines)
-
+            new_content = self._insert_changelog_entry(content, changelog_entry)
+            if new_content == content or changelog_entry not in new_content:
+                return False
             self.changelog_path.write_text(new_content, encoding='utf-8')
-        else:
-            # Create new changelog
-            changelog_content = f"""# Changelog
+            return True
+
+        # Create new changelog
+        changelog_content = f"""# Changelog
 
 {changelog_entry}
 """
-            self.changelog_path.write_text(changelog_content, encoding='utf-8')
+        self.changelog_path.write_text(changelog_content, encoding='utf-8')
+        return True
+
+    def _report_changelog_update(self, transcript: dict) -> bool:
+        """Update CHANGELOG.md and report the real outcome (never a false success)."""
+        changed = self.update_changelog(transcript)
+        if changed:
+            print(f"CHANGELOG updated: {self.changelog_path}")
+        else:
+            print(f"WARNING: CHANGELOG not updated: no entry was written to "
+                  f"{self.changelog_path}; add this session's entry by hand.")
+        return changed
 
     def _scan_pii(self, content: str) -> list[dict]:
         """Scan transcript content for PII patterns.
@@ -2001,6 +2083,8 @@ class TranscriptGenerator:
         print(f"Topics: {topics}")
         print(f"Outcomes: {outcomes}")
 
+        self._import_draft_files()
+
         if self.dry_run:
             print(f"\nWould write: {self.output_file}")
             print(f"Would update: {self.index_path} (replace placeholder)")
@@ -2057,8 +2141,7 @@ class TranscriptGenerator:
         self.update_index(transcript)
         print(f"Index updated: {self.index_path}")
 
-        self.update_changelog(transcript)
-        print(f"CHANGELOG updated: {self.changelog_path}")
+        self._report_changelog_update(transcript)
 
         # Auto-commit if in git repo
         self._git_commit_transcripts()
@@ -2200,6 +2283,21 @@ Examples:
         action='store_true',
         help='Archive without requiring a session-handoff at the resolved stream slug'
     )
+    parser.add_argument(
+        '--notes-file',
+        default=None,
+        metavar='PATH',
+        help="Copy PATH into the archive as this session's notes before "
+             "archiving (for sessions that cannot edit the archive, e.g. in a "
+             "linked worktree)"
+    )
+    parser.add_argument(
+        '--handoff-file',
+        default=None,
+        metavar='PATH',
+        help="Copy PATH into the archive as this session's handoff before the "
+             "handoff check"
+    )
 
     args = parser.parse_args()
 
@@ -2228,6 +2326,8 @@ Examples:
             no_handoff=args.no_handoff,
             project_path=args.project_path,
             infer_session_id=args.infer_session_id,
+            notes_file=args.notes_file,
+            handoff_file=args.handoff_file,
             files_modified=getattr(args, 'files_modified', ''),
             artifacts=getattr(args, 'artifacts', ''),
             decisions=getattr(args, 'decisions', ''),
