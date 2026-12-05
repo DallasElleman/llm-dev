@@ -27,12 +27,17 @@ If workspace name not provided, ask the user for:
 Run the init-workspace handler:
 
 ```bash
-python3 <llm-dev-plugin-root>/commands/handlers/init-workspace.py "$@"
+python3 ${CLAUDE_PLUGIN_ROOT}/commands/handlers/init-workspace.py "$@"
 ```
 
-`<llm-dev-plugin-root>` is `$GROK_PLUGIN_ROOT` or `$CLAUDE_PLUGIN_ROOT` if
-set; otherwise the plugin directory shown in this command's listing. Do not
-expand an empty env var.
+`${CLAUDE_PLUGIN_ROOT}` is the llm-dev plugin's install directory; Claude Code
+and Grok substitute its absolute path before you read this file. If a handler
+path in this file still begins with a literal `${`, your harness did not
+substitute it (e.g. Codex): use `$GROK_PLUGIN_ROOT` or `$CLAUDE_PLUGIN_ROOT`
+if set and non-empty in your shell, otherwise the directory above this file's
+`commands/` directory (for a Codex migrated skill, three levels above its
+`SKILL.md`). Never expand an empty variable or pick a plugin-cache version by
+hand.
 
 **Arguments**:
 - `<workspace-name>` - Workspace name (or will prompt)
@@ -56,7 +61,7 @@ The handler implements all 7 phases:
 
 Execute:
 ```bash
-python3 <llm-dev-plugin-root>/commands/handlers/init-workspace.py "$@"
+python3 ${CLAUDE_PLUGIN_ROOT}/commands/handlers/init-workspace.py "$@"
 ```
 
 ## Phase 7: Summary

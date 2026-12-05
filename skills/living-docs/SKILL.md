@@ -29,17 +29,21 @@ break the rules `/end-session` enforces.
 ## Verbs
 
 ```bash
-python3 <llm-dev-plugin-root>/commands/handlers/ledger.py decide "Docs resolve from the working tree" --why "the archive lives elsewhere in container layouts" --link "#128"
-python3 <llm-dev-plugin-root>/commands/handlers/ledger.py supersede D-7 --by D-14
-python3 <llm-dev-plugin-root>/commands/handlers/ledger.py retire D-3 --enforced-by "tests/test_state_check.py"
-python3 <llm-dev-plugin-root>/commands/handlers/ledger.py task add "Fix deploy deletions — small — #139"
-python3 <llm-dev-plugin-root>/commands/handlers/ledger.py task done "#139"
-python3 <llm-dev-plugin-root>/commands/handlers/ledger.py task edit "#139" --text "Fix deploy deletions — Dallas reviews — #139"
+python3 ${CLAUDE_PLUGIN_ROOT}/commands/handlers/ledger.py decide "Docs resolve from the working tree" --why "the archive lives elsewhere in container layouts" --link "#128"
+python3 ${CLAUDE_PLUGIN_ROOT}/commands/handlers/ledger.py supersede D-7 --by D-14
+python3 ${CLAUDE_PLUGIN_ROOT}/commands/handlers/ledger.py retire D-3 --enforced-by "tests/test_state_check.py"
+python3 ${CLAUDE_PLUGIN_ROOT}/commands/handlers/ledger.py task add "Fix deploy deletions — small — #139"
+python3 ${CLAUDE_PLUGIN_ROOT}/commands/handlers/ledger.py task done "#139"
+python3 ${CLAUDE_PLUGIN_ROOT}/commands/handlers/ledger.py task edit "#139" --text "Fix deploy deletions — Dallas reviews — #139"
 ```
 
-`<llm-dev-plugin-root>` is `$GROK_PLUGIN_ROOT` or `$CLAUDE_PLUGIN_ROOT` if
-set; otherwise the plugin directory two levels above this skill's directory
-(`<plugin>/skills/living-docs`). Do not expand an empty env var.
+`${CLAUDE_PLUGIN_ROOT}` is the llm-dev plugin's install directory; Claude Code
+and Grok substitute its absolute path before you read this file. If a handler
+path in this file still begins with a literal `${`, your harness did not
+substitute it (e.g. Codex): use `$GROK_PLUGIN_ROOT` or `$CLAUDE_PLUGIN_ROOT`
+if set and non-empty in your shell, otherwise the directory two levels above
+this skill's directory (`<plugin>/skills/living-docs`). Never expand an empty
+variable or pick a plugin-cache version by hand.
 
 Every verb takes `--dry-run` (compute and check, write nothing) and
 `--project-path PATH` (default: cwd). Task verbs take `--section
