@@ -10,13 +10,13 @@
     {
       "name": "llm-dev",
       "description": "Project initialization, session tracking, and transcript archival for LLM-assisted development",
-      "version": "0.29.0",
+      "version": "0.30.0",
       "author": {
         "name": "Dallas Elleman",
         "email": "dallas@evolver.chat"
       },
       "source": "./",
-      "skills": ["./skills/cycle"],
+      "skills": ["./skills/cycle", "./skills/living-docs"],
       "category": "development",
       "homepage": "https://github.com/DallasElleman/llm-dev"
     }

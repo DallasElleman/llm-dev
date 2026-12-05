@@ -23,6 +23,7 @@ import json
 import re
 from collections import Counter
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
 import _archive
@@ -59,7 +60,7 @@ LEGACY_NOTICE = (
 _CHECKBOX_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+\[[xX]\]")
 _HEADING_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]|$)")
 _DONE_RE = re.compile(r"\b(?:DONE|COMPLETE|COMPLETED)\b")
-_ENTRY_RE = re.compile(r"^ {0,3}#{2,4}[ \t]+D-\d+")
+_ENTRY_RE = re.compile(r"^ {0,3}#{2,4}[ \t]+D-(\d+)")
 _FENCE_OPEN_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 
 
@@ -90,6 +91,14 @@ class Entry:
     heading_line: int       # 1-based
     title: str
     words: int
+
+
+@dataclass
+class DecisionSpan:
+    number: int             # the integer after `D-` (any width)
+    start: int              # 0-based index of the heading line
+    end: int                # 0-based, exclusive; trailing blank lines excluded
+    heading: str            # the heading line, stripped
 
 
 @dataclass
@@ -135,21 +144,58 @@ def _is_heading(line: str) -> bool:
     return _HEADING_RE.match(line) is not None
 
 
-def parse_decision_entries(text: str) -> list[Entry]:
+def decision_spans(text: str) -> list[DecisionSpan]:
     """Entries = a `##`–`####` heading whose text starts with `D-<digits>`,
-    through the line before the next heading of any level (or EOF). Headings
-    inside fenced code blocks are not headings."""
+    through the line before the next heading of any level (or EOF), trailing
+    blank lines excluded. Headings inside fenced code blocks are not headings.
+    Line indexes refer to `text.splitlines()`."""
     lines = text.splitlines()
     outside = _unfenced(lines)
     headings = [i for i, ln in enumerate(lines) if outside[i] and _is_heading(ln)]
-    entries: list[Entry] = []
+    spans: list[DecisionSpan] = []
     for n, i in enumerate(headings):
-        if not _ENTRY_RE.match(lines[i]):
+        m = _ENTRY_RE.match(lines[i])
+        if not m:
             continue
         end = headings[n + 1] if n + 1 < len(headings) else len(lines)
-        words = count_words("\n".join(lines[i:end]))
-        entries.append(Entry(heading_line=i + 1, title=lines[i].strip(), words=words))
-    return entries
+        while end > i + 1 and not lines[end - 1].strip():
+            end -= 1
+        spans.append(DecisionSpan(number=int(m.group(1)), start=i, end=end,
+                                  heading=lines[i].strip()))
+    return spans
+
+
+def parse_decision_entries(text: str) -> list[Entry]:
+    """`decision_spans` with per-entry word counts (blank lines carry no words)."""
+    lines = text.splitlines()
+    return [Entry(heading_line=s.start + 1, title=s.heading,
+                  words=count_words("\n".join(lines[s.start:s.end])))
+            for s in decision_spans(text)]
+
+
+def section_span(text: str, name: str) -> tuple[int, int] | None:
+    """`(start, end)` of the first `## <name>` section (case-insensitive,
+    fences ignored): `start` is the heading line's 0-based index, `end` the
+    exclusive index of the next `#`/`##` heading outside a fence (or EOF).
+    Deeper headings stay inside the section. None when absent."""
+    lines = text.splitlines()
+    outside = _unfenced(lines)
+    want = name.strip().casefold()
+    start = None
+    for i, line in enumerate(lines):
+        if not outside[i]:
+            continue
+        m = _HEADING_RE.match(line)
+        if not m:
+            continue
+        level = len(m.group(1))
+        if start is None:
+            title = line[m.end():].strip().rstrip("#").strip()
+            if level == 2 and title.casefold() == want:
+                start = i
+        elif level <= 2:
+            return start, i
+    return (start, len(lines)) if start is not None else None
 
 
 def check_text(text: str, *, kind: str, filename: str, budgets: dict) -> list[Offence]:
@@ -258,6 +304,37 @@ def docs_root(start_dir: Path, archive_dir: Path | None) -> Path:
     if fallback != top and fallback.is_relative_to(top):
         return fallback
     return top
+
+
+def superseded_path(archive_dir: Path) -> Path:
+    """Where superseded / retired decisions are archived. One helper so the
+    ledger and migrate-state agree (#142 will change only this)."""
+    return Path(archive_dir) / SUPERSEDED_REL
+
+
+def project_name(root: Path) -> str:
+    """Human project name for template placeholders: the container dir
+    (container layout), the main checkout (linked worktree), else the root."""
+    for probe in (_archive.container_root, _archive.main_worktree):
+        try:
+            found = probe(root)
+        except Exception:
+            found = None
+        if found is not None:
+            return Path(found).name
+    return Path(root).name
+
+
+def render_template(template: Path, name: str) -> str:
+    """A project-template file with its `{{...}}` placeholders filled."""
+    text = Path(template).read_text(encoding="utf-8")
+    for key, value in {
+        "{{PROJECT_NAME}}": name,
+        "{{WORKSPACE_NAME}}": name,
+        "{{TODAY_YYYY_MM_DD}}": datetime.now().strftime("%Y-%m-%d"),
+    }.items():
+        text = text.replace(key, value)
+    return text
 
 
 def project_mode(root: Path) -> str:
