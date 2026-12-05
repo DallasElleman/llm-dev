@@ -24,6 +24,8 @@
 │   ├── .archive/         # Cross-project conversation archives
 │   └── CLAUDE.md         # Projects-level instructions
 ├── CLAUDE.md             # (this) Workspace instructions
+├── CURRENT-DECISIONS.md  # Decisions in force (read every session)
+├── CURRENT-STATE.md      # Direction, state, pending work (read every session)
 └── scratch.md            # Temporary notes and scratchpad
 ```
 

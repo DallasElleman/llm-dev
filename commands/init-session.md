@@ -29,6 +29,17 @@ Initialize a new conversation session for llm-dev transcript tracking.
 5. **Regenerates** the derived index `.archive/transcripts/_index.md` from the
    manifests + per-stream JSON (the index is a local build artifact,
    git-ignored and never committed or hand-edited)
+6. Prints the project's **living docs** — `Project state:` (`CURRENT-STATE.md`)
+   and `Decisions:` (`CURRENT-DECISIONS.md`) at the root of the working tree —
+   or, on a project still on `CURRENT-TODOs.md`, a notice pointing to
+   `/llm-dev:migrate-state`. On a migrated project it also runs the
+   end-session **state check** read-only, prints any offences already present,
+   and records their fingerprints in the manifest as `state_baseline`, so
+   `/end-session` can mark them *present at session start*
+7. If the prior session archived with `--skip-state-check`, prints
+   `Prior session skipped the state check: "<reason>" (<n> offences) — fix
+   before this session's end-session.` (for an untrusted author, only that a
+   skip was recorded — never the reason text)
 
 Init writes **no tracked file**: the manifest and notes are new untracked
 files, the index is ignored, and a stream claim is the in-progress manifest
@@ -37,8 +48,17 @@ never blocks another session's archive `pull --rebase`.
 
 ## After Running — Pick Up the Thread
 
-The handler prints three "prior-session context" paths. **Read them in this
-order:**
+**Living docs first.** If the handler printed `Project state:` /
+`Decisions:` paths, read **both files in full** now — they are the project's
+current direction, state, pending work, and decisions in force, kept small by
+the end-session budget. They are product files in your working tree, not
+archive records, so they are not trust-gated. If it reported offences present
+at session start or a skipped check from the prior session, that is debt to
+fix (delete ticked tasks, trim, move history out) before this session's
+`/end-session`, which fails on them.
+
+The handler also prints three "prior-session context" paths. **Read them in
+this order:**
 
 1. **Handoff** — the high-signal re-entry point. It tells you where the
    prior session left off, what's in flight, and what's already decided. Its
@@ -241,7 +261,9 @@ python3 <llm-dev-plugin-root>/commands/handlers/init-session.py --no-stream --mo
 Report to the user:
 - The new session number that was assigned
 - The path to the created session notes file
-- Whether prior-session context was loaded (and which docs)
+- Whether prior-session context was loaded (and which docs), and the living
+  docs read (`CURRENT-STATE.md`, `CURRENT-DECISIONS.md`) — plus any state-check
+  debt (offences at session start, a prior skipped check)
 - Remind them that at session end, they can run `/end-session` to write the
   handoff and archive the conversation
 - **Surface the rename suggestion.** The handler prints a final
