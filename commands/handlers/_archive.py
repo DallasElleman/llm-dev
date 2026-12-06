@@ -17,18 +17,19 @@ import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator
+from typing import Iterator, Sequence
 
 ARCHIVE_BRANCH = "llm-dev-archive"
 ARCHIVE_DIRS = ("transcripts", "session-notes", "session-handoff",
                 "artifacts", "sessions", "streams")
 
 
-def _git(*args: str, cwd: Path | None = None, check: bool = True) -> subprocess.CompletedProcess:
+def _git(*args: str, cwd: Path | None = None, check: bool = True,
+         env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["git", *args],
         cwd=str(cwd) if cwd is not None else None,
-        check=check, capture_output=True, text=True,
+        check=check, capture_output=True, text=True, env=env,
     )
 
 
@@ -73,23 +74,82 @@ def ensure_archive_gitignore(archive_dir: Path) -> bool:
 
 
 def index_is_tracked(archive_dir: Path) -> bool:
-    """True when `<archive>/transcripts/_index.md` is in git's index (legacy)."""
-    return _git("ls-files", "--error-unmatch", "--", INDEX_REL,
-                cwd=Path(archive_dir), check=False).returncode == 0
+    """True when `<archive>/transcripts/_index.md` is tracked (legacy): in
+    HEAD, or in git's index. HEAD counts on its own because a 0.28–0.30
+    migrate-archive left its removal staged but uncommitted."""
+    archive_dir = Path(archive_dir)
+    in_head = _git("cat-file", "-e", f"HEAD:./{INDEX_REL}",
+                   cwd=archive_dir, check=False).returncode == 0
+    return in_head or _git("ls-files", "--error-unmatch", "--", INDEX_REL,
+                           cwd=archive_dir, check=False).returncode == 0
 
 
-def untrack_index(archive_dir: Path) -> bool:
+def commit_paths(repo: Path, message: str, add: Sequence[str] = (),
+                 remove: Sequence[str] = ()) -> bool:
+    """Commit exactly `add` (as on disk: new, modified or deleted) plus the
+    untracking of `remove` (`rm --cached`; files stay on disk) — nothing else
+    (#132). Paths are relative to `repo` (the git cwd, which may be a
+    subdirectory such as an in-place `.archive/`).
+
+    Builds the commit in a temporary index seeded from HEAD, so whatever the
+    caller has staged (fully or partially) is neither committed nor
+    disturbed. Hooks and signing run as for any `git commit`; hooks see the
+    temporary index via `GIT_INDEX_FILE` (a hook that reads `.git/index`
+    directly would see the caller's index instead). On success the real
+    index is reset to HEAD for these paths only.
+
+    Returns False (no commit) when the paths already match HEAD. Raises
+    ValueError for an empty path list (never "everything") and
+    CalledProcessError on any git failure (e.g. a mistyped or ignored path,
+    a failing hook), leaving no commit and no temporary files.
+    """
+    add, remove = list(add), list(remove)
+    if not add and not remove:
+        raise ValueError("commit_paths needs explicit paths")
+    repo = Path(repo)
+    git_dir = _git("rev-parse", "--absolute-git-dir", cwd=repo).stdout.strip()
+    # `git commit` reads these from the git dir whatever GIT_INDEX_FILE says:
+    # mid-merge it would make a merge commit without the other side and end
+    # the user's merge. Refuse until the operation is finished or aborted.
+    for marker in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD",
+                   "rebase-merge", "rebase-apply"):
+        if (Path(git_dir) / marker).exists():
+            raise RuntimeError(
+                f"a git operation is in progress in {repo} ({marker}); finish "
+                f"or abort it, then commit the archive paths")
+    tmpd = tempfile.mkdtemp(prefix="llm-dev-idx.", dir=git_dir)
+    env = {**os.environ, "GIT_INDEX_FILE": str(Path(tmpd) / "index")}
+    try:
+        has_head = _git("rev-parse", "-q", "--verify", "HEAD", cwd=repo,
+                        check=False).returncode == 0
+        if has_head:
+            _git("read-tree", "HEAD", cwd=repo, env=env)
+        if add:
+            _git("add", "-A", "--", *add, cwd=repo, env=env)
+        if remove:
+            _git("rm", "-q", "--cached", "--ignore-unmatch", "--", *remove,
+                 cwd=repo, env=env)
+        tree = _git("write-tree", cwd=repo, env=env).stdout.strip()
+        if has_head and tree == _git("rev-parse", "HEAD^{tree}", cwd=repo).stdout.strip():
+            return False
+        _git("commit", "-q", "-m", message, cwd=repo, env=env)
+    finally:
+        shutil.rmtree(tmpd, ignore_errors=True)
+    # Real index := HEAD for these paths only (other staged entries untouched).
+    _git("reset", "-q", "--", *add, *remove, cwd=repo)
+    return True
+
+
+def index_untrack_paths(archive_dir: Path) -> list[str]:
     """One-time legacy migration: if the derived index is still tracked,
-    ensure the ignore rule and STAGE `git rm --cached` of the index plus the
-    `.gitignore` (the file stays on disk). The caller commits. Returns True
-    when the index was tracked (and is now staged for removal)."""
+    ensure the ignore rule and return `[INDEX_REL]` (archive-relative) for the
+    caller to pass as `commit_paths(remove=...)`. Stages nothing; the file
+    stays on disk. Returns [] when the index is not tracked."""
     archive_dir = Path(archive_dir)
     if not index_is_tracked(archive_dir):
-        return False
+        return []
     ensure_archive_gitignore(archive_dir)
-    _git("rm", "--cached", "-q", "--", INDEX_REL, cwd=archive_dir)
-    _git("add", "--", ARCHIVE_GITIGNORE, cwd=archive_dir)
-    return True
+    return [INDEX_REL]
 
 
 def bootstrap_greenfield(container: Path, default_branch: str = "main") -> Path:
@@ -325,11 +385,22 @@ def archive_session(cwd: Path) -> Iterator[Path]:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def archive_sync(archive_dir: Path, paths: list[str], message: str,
-                 push: bool = True) -> dict:
-    """Stage the given paths (or everything), commit, and best-effort push.
+def archive_sync(archive_dir: Path, paths: Sequence[str], message: str,
+                 push: bool = True, remove: Sequence[str] = ()) -> dict:
+    """Commit exactly `paths` (+ untrack `remove`), then best-effort push.
 
-    Lock-guarded so concurrent triggers can't collide on the index. Returns
+    Paths are relative to `archive_dir` and are committed via `commit_paths`
+    (#132): nothing the caller has staged is swept in. With no paths and no
+    `remove` this is **push only** — it never commits, so other live
+    sessions' untracked records are never picked up (D-005).
+
+    Push runs only when the branch is ahead of its upstream; no upstream is a
+    warning. On the `llm-dev-archive` branch (container / transient archive
+    worktree) it is `pull --rebase` + `push`; on any other branch (in-place
+    `.archive/` on the user's branch) a plain `push` — never rebase the
+    user's branch.
+
+    Lock-guarded so concurrent triggers can't collide. Returns
     {"committed": bool, "pushed": bool, "warnings": [str]}. Push failures
     (no remote / offline / non-fast-forward after rebase) are non-fatal: the
     local commit is durable and will push next time — but callers MUST surface
@@ -343,27 +414,38 @@ def archive_sync(archive_dir: Path, paths: list[str], message: str,
     archive_dir = Path(archive_dir)
     result: dict = {"committed": False, "pushed": False, "warnings": []}
     with FileLock(_lock_path_for(archive_dir)):
-        if paths:
-            _git("add", "--", *paths, cwd=archive_dir)
-        else:
-            _git("add", "-A", cwd=archive_dir)
-        if _git("diff", "--cached", "--quiet", cwd=archive_dir, check=False).returncode == 0:
-            return result  # nothing staged
-        _git("commit", "-m", message, cwd=archive_dir)
-        result["committed"] = True
+        if paths or remove:
+            result["committed"] = commit_paths(archive_dir, message,
+                                               add=paths, remove=remove)
         if push:
-            try:
-                _git("pull", "--rebase", cwd=archive_dir)
-            except subprocess.CalledProcessError as e:
-                _git("rebase", "--abort", cwd=archive_dir, check=False)  # no-op if no rebase in progress
-                result["warnings"].append(f"pull --rebase: {(e.stderr or '').strip()}")
-                return result  # local commit is durable; retry push next sync
-            try:
-                _git("push", cwd=archive_dir)
-                result["pushed"] = True
-            except subprocess.CalledProcessError as e:
-                result["warnings"].append(f"push: {(e.stderr or '').strip()}")
+            _push_if_ahead(archive_dir, result)
     return result
+
+
+def _push_if_ahead(archive_dir: Path, result: dict) -> None:
+    """Push `archive_dir`'s branch when it is ahead of its upstream (see
+    `archive_sync`). Records `pushed` / warnings in `result`."""
+    branch = _git_out("symbolic-ref", "--short", "HEAD", cwd=archive_dir)
+    if _git_out("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}",
+                cwd=archive_dir) is None:
+        result["warnings"].append(
+            f"push: no upstream configured for {branch or 'HEAD'}; not pushed")
+        return
+    ahead = _git_out("rev-list", "--count", "@{u}..HEAD", cwd=archive_dir)
+    if not ahead or int(ahead) == 0:
+        return  # nothing pending
+    if branch == ARCHIVE_BRANCH:
+        try:
+            _git("pull", "--rebase", cwd=archive_dir)
+        except subprocess.CalledProcessError as e:
+            _git("rebase", "--abort", cwd=archive_dir, check=False)  # no-op if no rebase in progress
+            result["warnings"].append(f"pull --rebase: {(e.stderr or '').strip()}")
+            return  # local commit is durable; retry push next sync
+    try:
+        _git("push", cwd=archive_dir)
+        result["pushed"] = True
+    except subprocess.CalledProcessError as e:
+        result["warnings"].append(f"push: {(e.stderr or '').strip()}")
 
 
 def resolve_archive_dir(cwd: Path) -> Path | None:

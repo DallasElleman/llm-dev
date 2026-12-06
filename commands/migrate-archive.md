@@ -29,11 +29,10 @@ opt-in step: `/llm-dev:migrate-state`.
 5. **0.28.0 steps** (run even when no legacy `_index.md` exists):
    - Strips stored `claim`/`since` keys from every `streams/*.json` (claims
      now derive from in-progress session manifests).
-   - Stops tracking the derived index: if `transcripts/_index.md` is tracked,
-     it is `git rm --cached` (the file stays on disk) and `.archive/.gitignore`
-     (ignoring it) is created and staged. These are **staged, not committed** —
-     commit them yourself, or let the next `/end-session` include them (it also
-     does this untracking on its own when it finds a tracked index).
+   - Prepares to stop tracking the derived index: creates `.archive/.gitignore`
+     (ignoring `transcripts/_index.md`). Nothing is staged. If the index is
+     still tracked, the next `/end-session` removes it from git in its archive
+     commit (the file stays on disk).
 
 ## Safety contract
 
@@ -45,9 +44,9 @@ opt-in step: `/llm-dev:migrate-state`.
   `<date>-<uuid>` dirs) is skipped, so running it on an already-migrated
   archive only applies the 0.28.0 steps.
 - **Reversible**: the migrator only *adds* files plus one `CURRENT-TODOs.md`
-  edit, rewrites stream files without legacy claim keys, and stages the
-  index untracking. To revert, use `git restore --staged`, `git checkout`, and
-  `git clean` on the archive paths.
+  edit, rewrites stream files without legacy claim keys, and adds the index
+  ignore rule. It stages nothing. To revert, use `git checkout` and `git clean`
+  on the archive paths.
 
 ## Usage
 
