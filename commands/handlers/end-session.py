@@ -1941,6 +1941,17 @@ class TranscriptGenerator:
         self._sync = {"committed": committed, "pushed": pushed,
                       "warnings": list(warnings or [])}
 
+    def _report_nothing_committed(self, commit_message: str,
+                                  warnings: list[str]) -> None:
+        """Both layouts: the archive paths already matched HEAD, so no commit
+        was made. Never reported as a successful sync."""
+        print(f"\nArchive NOT committed: nothing to commit for "
+              f"{commit_message!r}.")
+        for w in warnings:
+            print(f"  Warning: {w}")
+        self._record_sync(committed=False, pushed=False,
+                          warnings=warnings or ["no archive changes to commit"])
+
     def _sync_incomplete(self) -> bool:
         sync = getattr(self, "_sync", None)
         return bool(sync) and (not sync["committed"] or sync["pushed"] is False)
@@ -1985,8 +1996,11 @@ class TranscriptGenerator:
             _archive.ensure_archive_gitignore(self.archive_dir)
             files_to_commit.append(str(
                 (self.archive_dir / _archive.ARCHIVE_GITIGNORE).relative_to(self.project_dir)))
-            if _archive.untrack_index(self.archive_dir):
-                print("Untracked the derived index (transcripts/_index.md) — it "
+            # Archive-relative paths to untrack in this same commit (#132:
+            # nothing is staged in the user's index).
+            untrack_rel = _archive.index_untrack_paths(self.archive_dir)
+            if untrack_rel:
+                print("Untracking the derived index (transcripts/_index.md) — it "
                       "stays on disk, git-ignored, regenerated on init/end.")
 
             # Changelog file
@@ -2082,8 +2096,10 @@ class TranscriptGenerator:
             commit_message = f"Add transcript for session {self.date_display}"
 
             # Route the commit by layout: container → archive_sync (paths
-            # relative to the archive worktree); in-place → git add/commit +
-            # push (paths relative to the project dir).
+            # relative to the archive worktree); in-place → commit_paths +
+            # push (paths relative to the project dir). Both commit exactly
+            # these paths through a temporary index (#132): the user's staged
+            # work is never swept into the archive commit.
             if is_container_layout(self.archive_dir):
                 container_paths = [
                     str((self.project_dir / p).relative_to(self.archive_dir))
@@ -2091,18 +2107,14 @@ class TranscriptGenerator:
                 ]
                 push = getattr(self, 'push', True)
                 result = _archive.archive_sync(self.archive_dir, container_paths,
-                                               commit_message, push=push)
+                                               commit_message, push=push,
+                                               remove=untrack_rel)
                 # #123: report what actually happened. archive_sync's
                 # pull --rebase/push failures are non-fatal (the local commit
                 # is durable) but must never print as a successful sync.
                 warnings = result.get("warnings") or []
                 if not result.get("committed"):
-                    print(f"\nArchive NOT committed: nothing staged for "
-                          f"{commit_message!r}.")
-                    for w in warnings:
-                        print(f"  Warning: {w}")
-                    self._record_sync(committed=False, pushed=False, warnings=warnings
-                                      or ["archive_sync staged nothing"])
+                    self._report_nothing_committed(commit_message, warnings)
                 elif result.get("pushed"):
                     print(f"\nArchive synced: {commit_message}")
                     self._record_sync(committed=True, pushed=True, warnings=warnings)
@@ -2119,21 +2131,17 @@ class TranscriptGenerator:
                           f"(or `git pull --rebase && git push` there).")
                     self._record_sync(committed=True, pushed=False, warnings=warnings)
             else:
-                subprocess.run(
-                    ['git', 'add'] + files_to_commit,
-                    cwd=str(self.project_dir),
-                    check=True,
-                    capture_output=True
-                )
-                subprocess.run(
-                    ['git', 'commit', '-m', commit_message],
-                    cwd=str(self.project_dir),
-                    check=True,
-                    capture_output=True
-                )
-                print(f"\nGit commit successful: {commit_message}")
-                self._record_sync(committed=True, pushed=None)
-                self._git_push()
+                remove = [
+                    str((self.archive_dir / r).relative_to(self.project_dir))
+                    for r in untrack_rel
+                ]
+                if not _archive.commit_paths(self.project_dir, commit_message,
+                                             add=files_to_commit, remove=remove):
+                    self._report_nothing_committed(commit_message, [])
+                else:
+                    print(f"\nGit commit successful: {commit_message}")
+                    self._record_sync(committed=True, pushed=None)
+                    self._git_push()
 
         except subprocess.CalledProcessError as e:
             # Don't abort the handler — but never let a failed commit read as

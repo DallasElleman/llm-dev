@@ -87,8 +87,8 @@ in exactly one destination, so nothing is silently lost.
    `README.md` to point at the two new files.
 6. Commit the product files (`CURRENT-STATE.md`, `CURRENT-DECISIONS.md`, the
    doc updates, the deletion) with your work, and the archive files
-   (`decisions-superseded.md`, `todos-history-*.md`) in the archive — in a
-   container project, `/llm-dev:archive-sync`.
+   (`decisions-superseded.md`, `todos-history-*.md`) in the archive with
+   `/llm-dev:archive-sync <those paths>` (it commits only the paths named).
 
 After migration, keep the docs up to date with `/llm-dev:ledger` (the
 `llm-dev:living-docs` skill): `decide`, `supersede`, `retire`, and `task

@@ -304,7 +304,7 @@ Whenever the archive was not committed, or committed but not pushed, the
 handler still exits 0 but prints `ARCHIVE_SYNC_INCOMPLETE: <JSON>`
 (`{"committed", "pushed", "warnings"}`) and ends with "Done (with problems)"
 rather than "archived successfully". Surface the warnings to the user; once the
-cause is fixed, `/llm-dev:archive-sync` (container) or `git push` pushes the
+cause is fixed, `/llm-dev:archive-sync` with no paths (push only) pushes the
 durable local commit.
 
 ### Ending from a linked worktree
@@ -360,3 +360,22 @@ Verify the output:
   `ARCHIVE_SYNC_INCOMPLETE`
 
 If the auto-generated outcomes need refinement, edit the transcript JSON directly.
+
+## After End-Session: Addendum
+
+If work continues after `/end-session` (PRs merged, branches promoted, a default
+branch changed), record it so the next session sees it:
+
+1. Find this session's handoff in its manifest,
+   `<archive>/sessions/<YYYYMMDD>-<session-uuid>/manifest.json`: `files.handoff`
+   (and `files.notes`) are paths relative to the archive. Use these rather than
+   guessing a dated filename; end-session may have used a different `YYYYMMDD`
+   than init.
+2. Append a dated `## Post-end-session addendum (YYYY-MM-DD)` section to the end
+   of the handoff with the facts the next session needs. Edit the notes too if
+   there's a lesson worth keeping.
+3. Commit exactly those files:
+   `python3 ${CLAUDE_PLUGIN_ROOT}/commands/handlers/archive-sync.py <archive>/<files.handoff> [<archive>/<files.notes>]`
+
+No version bump, no transcript re-snapshot, no manifest change. For substantial
+re-work, re-run `/end-session --force` instead.

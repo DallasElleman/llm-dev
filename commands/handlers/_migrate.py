@@ -205,9 +205,10 @@ def _migrate_streams(archive_dir: Path, todos_path: Path,
 
 def _migrate_028(archive_dir: Path, report: dict, dry_run: bool) -> None:
     """0.28.0: strip stored stream claims (claims now derive from in-progress
-    manifests) and stop tracking the derived `_index.md` (`git rm --cached`
-    + `.archive/.gitignore`, both STAGED for the user / next end-session to
-    commit; the index file stays on disk)."""
+    manifests) and stop tracking the derived `_index.md`: write the
+    `.archive/.gitignore` rule and report `index_untracked` when the index is
+    still tracked. Nothing is staged (#132); the next end-session commits the
+    untrack (`D`) with the ignore rule. The index file stays on disk."""
     stale = [s.slug for s in _streams.list_streams(archive_dir)
              if _streams.has_legacy_claim_fields(archive_dir, s.slug)]
     report["claims_stripped"] = len(stale)
@@ -218,7 +219,7 @@ def _migrate_028(archive_dir: Path, report: dict, dry_run: bool) -> None:
         if dry_run:
             report["index_untracked"] = _archive.index_is_tracked(archive_dir)
         else:
-            report["index_untracked"] = _archive.untrack_index(archive_dir)
+            report["index_untracked"] = bool(_archive.index_untrack_paths(archive_dir))
             _archive.ensure_archive_gitignore(archive_dir)
     except (OSError, subprocess.CalledProcessError) as e:
         report["warnings"].append(f"could not untrack _index.md: {e}")

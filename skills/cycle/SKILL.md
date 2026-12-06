@@ -188,6 +188,27 @@ If they choose B, invoke `superpowers:verification-before-completion`. After it 
 
 **Gate:** "Verification complete. Iteration N finished." (Only if all acceptance criteria pass. Otherwise: "Verification found issues — return to Execute, or carry forward to next iteration?")
 
+## Finalize: Commit the Iteration's Artifacts
+
+When an iteration finishes, **and also when a cycle stops early** (the user ends it, or the session ends mid-cycle), commit `iteration-N/` so the artifacts don't sit uncommitted. Show the user the file list first.
+
+- **Working directory inside the project's `.archive/`** (the llm-dev default): run the archive-sync handler with the iteration directory. It commits only that path. From a **linked worktree**, the handler targets the main checkout's archive and refuses the worktree's `.archive/` path as outside it. That's expected: use the "anywhere else" route below, which commits the artifacts on your branch with the code they produced.
+  ```bash
+  python3 ${CLAUDE_PLUGIN_ROOT}/commands/handlers/archive-sync.py <working-dir>/iteration-N
+  ```
+  `${CLAUDE_PLUGIN_ROOT}` is the llm-dev plugin's install directory; Claude Code
+  and Grok substitute its absolute path before you read this file. If a handler
+  path in this file still begins with a literal `${`, your harness did not
+  substitute it (e.g. Codex): use `$GROK_PLUGIN_ROOT` or `$CLAUDE_PLUGIN_ROOT`
+  if set and non-empty in your shell, otherwise the directory two levels above
+  this skill's directory (`<plugin>/skills/cycle`). Never expand an empty
+  variable or pick a plugin-cache version by hand.
+- **Anywhere else** (e.g. `llm-dev-artifacts/`): commit only that directory, never `git add -A`:
+  ```bash
+  git add -- <working-dir>/iteration-N && git commit -m "cycle(<name>): iteration-N artifacts" -- <working-dir>/iteration-N
+  ```
+- **Not a git repo, or the user declines:** skip, and say the artifacts are uncommitted.
+
 ---
 
 ## Gating Mechanics
